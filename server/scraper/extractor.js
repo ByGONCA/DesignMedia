@@ -3,6 +3,7 @@ const {
   evaluateVisualContext,
   inferCategoryAndSubcategory,
   isIconOrAssetLibrary,
+  isBackgroundOrIllustrationLibrary,
   resolveComponentMetadata,
 } = require('./contextFilter');
 
@@ -45,7 +46,7 @@ function getDomContext($, $el, pageUrl, site) {
       classAndIdChain
     );
   const inAuthorOrTestimonial =
-    /\b(author|byline|testimonial|reviewer|avatar-group|team-member|contributor)\b/i.test(
+    /\b(author|byline|testimonial|reviewer|avatar|avatar-group|user-avatar|profile-pic|headshot|team-member|contributor)\b/i.test(
       classAndIdChain
     );
   const inDemoOrPreview =
@@ -122,14 +123,26 @@ function getDomContext($, $el, pageUrl, site) {
   };
 }
 
+function parseSvgDimensions($svg) {
+  let w = parseInt($svg.attr('width') || '0', 10) || 0;
+  let h = parseInt($svg.attr('height') || '0', 10) || 0;
+  const viewBox = $svg.attr('viewBox') || $svg.attr('viewbox') || '';
+  if ((!w || !h) && viewBox) {
+    const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      if (!w) w = Math.round(parts[2]);
+      if (!h) h = Math.round(parts[3]);
+    }
+  }
+  return { width: w, height: h, viewBox };
+}
+
 function normalizeSvgForPreview($, $svg) {
   const $clone = $svg.clone();
   if (!$clone.attr('xmlns')) {
     $clone.attr('xmlns', 'http://www.w3.org/2000/svg');
   }
-  const rawW = parseInt($clone.attr('width') || '0', 10);
-  const rawH = parseInt($clone.attr('height') || '0', 10);
-  const viewBox = $clone.attr('viewBox') || $clone.attr('viewbox') || '';
+  const { width: rawW, height: rawH, viewBox } = parseSvgDimensions($clone);
 
   if (!viewBox && rawW > 0 && rawH > 0) {
     $clone.attr('viewBox', `0 0 ${rawW} ${rawH}`);
@@ -149,8 +162,23 @@ function normalizeSvgForPreview($, $svg) {
   };
 }
 
+function extractCssGradient(styleStr) {
+  const m = /(?:linear|radial|conic)-gradient\(/i.exec(styleStr || '');
+  if (!m) return '';
+  let depth = 0;
+  const start = m.index;
+  for (let i = start; i < styleStr.length; i++) {
+    if (styleStr[i] === '(') depth++;
+    else if (styleStr[i] === ')') {
+      depth--;
+      if (depth === 0) return styleStr.slice(start, i + 1);
+    }
+  }
+  return '';
+}
+
 function buildGradientDataUri(gradientCss) {
-  const safeCss = String(gradientCss).replace(/["<>]/g, '');
+  const safeCss = String(gradientCss).replace(/[;}"'<>]/g, '');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:400px;height:300px;background:${safeCss};"></div></foreignObject></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -252,8 +280,13 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
       $el.find('source').first().attr('src') ||
       $el.attr('data-src') ||
       '';
+    const rawPoster = $el.attr('poster') || '';
     const mediaUrl = resolveUrl(rawVid, pageUrl);
-    if (!mediaUrl) return;
+    const posterUrl = !mediaUrl && rawPoster ? resolveUrl(rawPoster, pageUrl) : '';
+    const finalMedia = mediaUrl || posterUrl;
+    if (!finalMedia) return;
+    const isVideo = Boolean(mediaUrl) && !/\.(m3u8|mpd)(\?.*)?$/i.test(mediaUrl);
+    if (mediaUrl && !isVideo && !posterUrl) return;
 
     const domCtx = getDomContext($, $el, pageUrl, site);
     const width = parseInt($el.attr('width') || '0', 10);
@@ -266,20 +299,20 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
     pushIfAccepted(
       {
         ...domCtx,
-        mediaUrl,
+        mediaUrl: isVideo ? mediaUrl : posterUrl,
         title,
-        mediaType: 'video',
+        mediaType: isVideo ? 'video' : 'image',
         width,
         height,
       },
       {
-        id: `disc-v-${site.id}-${idx}-${hashContent(mediaUrl).slice(0, 6)}`,
+        id: `disc-v-${site.id}-${idx}-${hashContent(isVideo ? mediaUrl : posterUrl).slice(0, 6)}`,
         title,
         sourceUrl: domCtx.linkHref || pageUrl,
-        mediaUrl,
-        mediaType: 'video',
-        tags: ['video', 'motion'],
-        extractionMethod: 'cheerio-video',
+        mediaUrl: isVideo ? mediaUrl : posterUrl,
+        mediaType: isVideo ? 'video' : 'image',
+        tags: isVideo ? ['video', 'motion'] : ['poster', 'motion'],
+        extractionMethod: isVideo ? 'cheerio-video' : 'cheerio-video-poster',
       }
     );
   });
@@ -310,8 +343,34 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
     if (!mediaUrl) return;
 
     const domCtx = getDomContext($, $el, pageUrl, site);
-    const width = parseInt($el.attr('width') || '0', 10);
-    const height = parseInt($el.attr('height') || '0', 10);
+    let width = parseInt($el.attr('width') || '0', 10) || 0;
+    let height = parseInt($el.attr('height') || '0', 10) || 0;
+    if (!width || !height) {
+      const cls = $el.attr('class') || '';
+      const wPx = cls.match(/\bw-\[(\d+)px\]/);
+      const hPx = cls.match(/\bh-\[(\d+)px\]/);
+      const wTw = cls.match(/\b(?:w|size)-(\d+(?:\.\d+)?)\b/);
+      const hTw = cls.match(/\b(?:h|size)-(\d+(?:\.\d+)?)\b/);
+      if (!width) {
+        if (wPx) width = parseInt(wPx[1], 10) || 0;
+        else if (wTw) width = Math.round(parseFloat(wTw[1]) * 4);
+      }
+      if (!height) {
+        if (hPx) height = parseInt(hPx[1], 10) || 0;
+        else if (hTw) height = Math.round(parseFloat(hTw[1]) * 4);
+      }
+      if ((!width || !height) && /\/_next\/image\?/i.test(mediaUrl)) {
+        try {
+          const nw = parseInt(new URL(mediaUrl).searchParams.get('w') || '0', 10) || 0;
+          if (nw > 0 && nw <= 96) {
+            if (!width) width = nw;
+            if (!height) height = nw;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
     const alt = $el.attr('alt')?.trim() || '';
     const isSvg = /\.svg(\?.*)?$/i.test(mediaUrl) || mediaUrl.startsWith('data:image/svg+xml');
     const isGif = /\.gif(\?.*)?$/i.test(mediaUrl);
@@ -337,40 +396,15 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
         title,
         sourceUrl: domCtx.linkHref || pageUrl,
         mediaUrl,
-        mediaType: 'image',
+        mediaType: isSvg ? 'svg' : 'image',
         tags: [isGif ? 'gif' : isSvg ? 'svg' : 'visual'],
         extractionMethod,
       }
     );
   });
 
-  // 3. Direct .mp4 / .webm / .m4v / .gif URLs embedded in Next.js/JSON props
-  const animMatches = html.match(/https?:\/\/[^"'\s\\<>]+\.(?:mp4|webm|m4v|gif)(?:\?[^"'\s\\<>]*)?/gi) || [];
-  for (let i = 0; i < animMatches.length && i < 30; i++) {
-    const rawAnim = animMatches[i];
-    const isVideo = /\.(mp4|webm|m4v)(\?.*)?$/i.test(rawAnim);
-    pushIfAccepted(
-      {
-        mediaUrl: rawAnim,
-        title: `${site.name} Animation`,
-        mediaType: isVideo ? 'video' : 'image',
-        inMain: true,
-        inDemoOrPreview: true,
-      },
-      {
-        id: `disc-anim-${site.id}-${i}-${hashContent(rawAnim).slice(0, 6)}`,
-        title: `${site.name} Animation`,
-        sourceUrl: pageUrl,
-        mediaUrl: rawAnim,
-        mediaType: isVideo ? 'video' : 'image',
-        tags: [isVideo ? 'video' : 'gif', 'motion'],
-        extractionMethod: 'cheerio-html-anim',
-      }
-    );
-  }
-
-  // 4. Inline <svg> assets (only when contextually valid: icon/logo/illustration library or showcase)
-  const assetLib = isIconOrAssetLibrary(site, pageContext);
+    // 3. Inline <svg> assets (only when contextually valid: icon/logo/illustration library or large preview)
+  const assetLib = isIconOrAssetLibrary(site);
   $('svg').each((idx, el) => {
     if (items.length >= 80) return false;
     const $svg = $(el);
@@ -378,12 +412,19 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
     if ($svg.parents('svg').length > 0) return;
 
     const domCtx = getDomContext($, $svg, pageUrl, site);
-    const width = parseInt($svg.attr('width') || '0', 10);
-    const height = parseInt($svg.attr('height') || '0', 10);
+    const { width, height } = parseSvgDimensions($svg);
 
     // Quick pre-filter before serializing large DOM trees
-    if (!assetLib && !domCtx.inDemoOrPreview && !domCtx.inCardOrGrid && width < 48 && height < 48) {
-      return;
+    if (!assetLib) {
+      if (domCtx.ariaHidden || domCtx.inNav || domCtx.inHeader || domCtx.inFooter || domCtx.inButton) {
+        return;
+      }
+      if (width <= 48 || height <= 48) {
+        return;
+      }
+      if (!domCtx.inDemoOrPreview && !domCtx.inCardOrGrid && width < 160) {
+        return;
+      }
     }
 
     const title =
@@ -426,7 +467,10 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
 
     const urlMatch = style.match(/background(?:-image)?\s*:[^;]*url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
     if (urlMatch?.[1]) {
-      const mediaUrl = resolveUrl(urlMatch[1], pageUrl);
+      const rawBgUrl = urlMatch[1].trim();
+      // Skip SVG filter fragment references like url(#noiseFilter) or url(#n)
+      if (!rawBgUrl || rawBgUrl.startsWith('#')) return;
+      const mediaUrl = resolveUrl(rawBgUrl, pageUrl);
       if (mediaUrl) {
         const title = domCtx.nearbyHeading || `${site.name} Background`;
         pushIfAccepted(
@@ -450,10 +494,10 @@ function extractVisualsFromHtml({ html, pageUrl, site, pageCategory = null, dedu
       return;
     }
 
-    const gradMatch = style.match(/(?:linear|radial|conic)-gradient\([^;]+\)/i);
-    if (gradMatch?.[0] && (assetLib || domCtx.inDemoOrPreview || domCtx.inCardOrGrid)) {
-      const dataUri = buildGradientDataUri(gradMatch[0]);
-      const hash = hashContent(gradMatch[0]);
+    const gradCss = extractCssGradient(style);
+    if (gradCss && isBackgroundOrIllustrationLibrary(site)) {
+      const dataUri = buildGradientDataUri(gradCss);
+      const hash = hashContent(gradCss);
       const title = domCtx.nearbyHeading || `${site.name} Gradient`;
       pushIfAccepted(
         {

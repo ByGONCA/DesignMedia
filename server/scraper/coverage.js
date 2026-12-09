@@ -1,16 +1,16 @@
 const fs = require('fs');
 const path = require('path');
-const { DATA_DIR, atomicWriteJsonSync } = require('../store');
+const { DATA_DIR, atomicWriteJson, atomicWriteJsonSync } = require('../store');
 
 const COVERAGE_STATE_PATH = path.join(DATA_DIR, 'crawl-coverage.json');
 
 const DEFAULT_CRAWL_CONFIG = {
   maxResourcesPerSite: 200,
   maxResourcesPerCategory: 60,
-  maxPagesPerDomain: 25,
-  maxBrowserPagesPerDomain: 8,
-  timeBudgetMs: 28000,
-  requestBudget: 35,
+  maxPagesPerDomain: 28,
+  maxBrowserPagesPerDomain: 12,
+  timeBudgetMs: 32000,
+  requestBudget: 38,
   perDomainConcurrency: 3,
   maxFailedRetries: 2,
 };
@@ -38,6 +38,9 @@ class CoverageTracker {
     this.lastSuccessAt = null;
     this.status = 'running';
     this.limitReason = '';
+    this.totalAvailableCount = null;
+    this.coverageMode = 'estimated'; // 'enumerated' | 'estimated' | 'unknown'
+    this.browserUsed = false;
   }
 
   addDiscoveredPage(pageObj) {
@@ -150,6 +153,14 @@ class CoverageTracker {
       this.lastSuccessAt = new Date(this.completedAt).toISOString();
     }
 
+    if (
+      !this.limitReason &&
+      typeof this.totalAvailableCount === 'number' &&
+      this.totalAvailableCount > this.extractedCount
+    ) {
+      this.limitReason = 'resource_limit_reached';
+    }
+
     if (cancelled || this.limitReason === 'cancelled') {
       this.status = 'interrupted';
     } else if (error && this.extractedCount === 0) {
@@ -191,6 +202,9 @@ class CoverageTracker {
       unvisitedSample: unvisited.slice(0, 20).map((p) => p.url),
       unvisitedQueue: unvisited.slice(0, 60),
       extractedCount: this.extractedCount,
+      totalAvailableCount: this.totalAvailableCount,
+      coverageMode: this.coverageMode,
+      browserUsed: this.browserUsed,
       rejectedCount: this.rejectedCount,
       duplicateCount: this.duplicateCount,
       requestsUsed: this.requestsUsed,
@@ -209,6 +223,32 @@ class CoverageTracker {
 }
 
 let coverageCache = null;
+let coverageWriteTimer = null;
+
+function scheduleCoverageWrite() {
+  if (coverageWriteTimer) clearTimeout(coverageWriteTimer);
+  coverageWriteTimer = setTimeout(() => {
+    coverageWriteTimer = null;
+    if (coverageCache) {
+      atomicWriteJson(COVERAGE_STATE_PATH, coverageCache, { pretty: false }).catch(() => {});
+    }
+  }, 1500);
+  coverageWriteTimer.unref?.();
+}
+
+function flushCoverageSync() {
+  if (coverageWriteTimer) {
+    clearTimeout(coverageWriteTimer);
+    coverageWriteTimer = null;
+  }
+  if (coverageCache) {
+    try {
+      atomicWriteJsonSync(COVERAGE_STATE_PATH, coverageCache, { pretty: false });
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function loadAllCoverage() {
   if (coverageCache) return coverageCache;
@@ -230,7 +270,7 @@ function persistSiteCoverage(summary) {
     if (!all.sites || typeof all.sites !== 'object') all.sites = {};
     all.sites[summary.siteId] = summary;
     all.updatedAt = new Date().toISOString();
-    atomicWriteJsonSync(COVERAGE_STATE_PATH, all);
+    scheduleCoverageWrite();
   } catch {
     // ignore
   }
@@ -241,4 +281,5 @@ module.exports = {
   CoverageTracker,
   loadAllCoverage,
   persistSiteCoverage,
+  flushCoverageSync,
 };

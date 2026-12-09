@@ -1,0 +1,199 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  width: 320px;
+  background: #141414;
+  color: #f4f4f5;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  padding: 14px;
+}
+
+.dm-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dm-pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dm-pop-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.dm-pop-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.dm-pop-title h1 {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.dm-pop-sub {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.dm-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.dm-pill-checking {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.dm-pill-online {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.dm-pill-offline {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+.dm-hidden {
+  display: none !important;
+}
+
+.dm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dm-card {
+  background: #1c1c1e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.dm-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.dm-card-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.58);
+}
+
+.dm-card-desc code {
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.dm-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.dm-stat {
+  background: #1c1c1e;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+  padding: 9px 6px;
+  text-align: center;
+}
+
+.dm-stat-val {
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.dm-stat-label {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.45);
+  margin-top: 2px;
+}
+
+.dm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dm-field label {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.58);
+}
+
+.dm-field select {
+  width: 100%;
+  background: #1c1c1e;
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9px;
+  padding: 7px 9px;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+
+.dm-btn-primary,
+.dm-btn-secondary {
+  width: 100%;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: none;
+  transition: background-color 150ms ease;
+}
+
+.dm-btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.dm-btn-primary:hover {
+  background: #1d4ed8;
+}
+
+.dm-btn-secondary {
+  background: #1c1c1e;
+  color: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.dm-btn-secondary:hover {
+  background: #252528;
+}
+
+.dm-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.dm-feedback {
+  font-size: 11.5px;
+  color: #60a5fa;
+  min-height: 15px;
+  text-align: center;
+}

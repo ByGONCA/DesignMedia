@@ -8,7 +8,7 @@
 - **Collections with Spotify-style 2×2 Collage Covers**: Organize images, videos, and wrapped links into collections with automatic 2×2 mosaic covers.
 - **Social Link Wrapper**: Paste or drop links from **X (Twitter)**, **YouTube**, **Dribbble**, **Instagram**, **GitHub**, **Figma**, or any web page—automatically extracts metadata and caches media locally in `data/uploads/`.
 - **100% Local AI (Ollama + Built-in Analyzer)**: Auto-tags uploads, extracts 5-color hex palettes locally via `createImageBitmap`, and powers the **Ask your library** assistant. Includes 1-click Ollama installation, startup, and vision model download inside Settings.
-- **MCP Server**: Built-in `stdio` Model Context Protocol server (`mcp/kuro-mcp.js`) for Claude Desktop, Claude Code, Cursor, Windsurf, and Antigravity.
+- **MCP Server**: Built-in `stdio` Model Context Protocol server (`mcp/designmedia-mcp.js`) for Claude Desktop, Claude Code, Cursor, Windsurf, and Antigravity.
 
 ## Quick Commands
 
@@ -33,7 +33,7 @@ DesignMedia/
 │   ├── discover.js          # Live Discover feed aggregator (Dribbble + freeapi.so)
 │   └── ai.js                # Local Ollama integration + zero-config heuristic analyzer
 ├── mcp/
-│   └── kuro-mcp.js          # Stdio JSON-RPC 2.0 MCP server for external AI agents
+│   └── designmedia-mcp.js   # Stdio JSON-RPC 2.0 MCP server for external AI agents
 ├── src/
 │   ├── App.jsx              # Main desktop shell, views, drag-drop, shortcuts, state
 │   ├── index.css            # Tailwind v4, Light/Dark/System theme variables, cursor rules

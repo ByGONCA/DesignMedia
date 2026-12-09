@@ -42,12 +42,17 @@ function normalizeSvgHash(input) {
 function getVisualAssetSignature(item) {
   if (!item || !item.mediaUrl || item.mediaUrl.startsWith('data:')) return '';
   try {
-    const u = new URL(item.mediaUrl.startsWith('http') ? item.mediaUrl : `https://local.host${item.mediaUrl}`);
+    const normalizedInput = item.mediaUrl.startsWith('//')
+      ? `https:${item.mediaUrl}`
+      : item.mediaUrl.startsWith('http')
+      ? item.mediaUrl
+      : `https://local.host${item.mediaUrl}`;
+    const u = new URL(normalizedInput);
     let targetPath = u.pathname;
     if (u.pathname === '/_next/image' || u.pathname === '/_vercel/image') {
       const inner = u.searchParams.get('url');
       if (inner) {
-        targetPath = inner.startsWith('http') ? new URL(inner).pathname : inner;
+        targetPath = inner.startsWith('http') ? new URL(inner).pathname : inner.split('?')[0];
       }
     }
     const baseNoExt = targetPath.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '').toLowerCase() || '';

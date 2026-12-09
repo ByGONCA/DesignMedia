@@ -19,12 +19,13 @@ import {
   Image as ImageIcon,
   Copy,
   Check,
-  SlidersHorizontal,
-  LayoutGrid,
+  Inbox,
+  Briefcase,
+  Sparkles,
 } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import Sidebar from './components/Sidebar';
-import MasonryCard from './components/MasonryCard';
+import MasonryGrid from './components/MasonryGrid';
 import InspectorModal from './components/InspectorModal';
 import CommandSearchModal from './components/CommandSearchModal';
 import AskLibraryPanel from './components/AskLibraryPanel';
@@ -32,7 +33,13 @@ import SettingsModal from './components/SettingsModal';
 import NewItemModal from './components/NewItemModal';
 import ContextMenu from './components/ContextMenu';
 import FilterModal from './components/FilterModal';
+import XBookmarksView from './components/XBookmarksView';
+import ProjectsView from './components/ProjectsView';
+import AiToolsView from './components/AiToolsView';
+import SetupChecklistPopover from './components/SetupChecklistPopover';
 import { extractPaletteFromSource } from './utils/colors';
+import { canonicalizeDesignType, inferItemProperties, matchesSmartRules } from './utils/schema';
+import { animateDropdownIn, animateSlidePanelIn, animateToastIn, animateViewEnter } from './utils/motion';
 
 const DISCOVER_CATEGORIES = [
   'All',
@@ -43,16 +50,17 @@ const DISCOVER_CATEGORIES = [
   'SaaS',
   'Launch video',
   'Illustration',
+  'Icon',
 ];
 
 const VIEW_META = {
   discover: { label: 'Discover', icon: Globe, color: '#ef4444' },
   library: { label: 'My Library', icon: ImageIcon, color: '#10b981' },
   collections: { label: 'Collections', icon: Bookmark, color: '#f97316' },
+  projects: { label: 'Projects', icon: Briefcase, color: '#ec4899' },
+  xbookmarks: { label: 'X Bookmarks', icon: Inbox, color: '#0ea5e9' },
   sites: { label: 'Sites', icon: Layers, color: '#3b82f6' },
-  skills: { label: 'Skills', icon: Wrench, color: '#22c55e' },
-  mcps: { label: 'MCPs', icon: Terminal, color: '#a855f7' },
-  prompts: { label: 'Prompts', icon: FileText, color: '#eab308' },
+  aitools: { label: 'AI Tools', icon: Sparkles, color: '#a855f7' },
 };
 
 function CollectionCover({ colItems }) {
@@ -103,6 +111,7 @@ export default function App() {
   const [items, setItems] = useState([]);
   const [discoverItems, setDiscoverItems] = useState([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverProgress, setDiscoverProgress] = useState(null);
   const [crawlCoverage, setCrawlCoverage] = useState({});
   const [resumingCrawl, setResumingCrawl] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -111,6 +120,8 @@ export default function App() {
   const [skills, setSkills] = useState([]);
   const [mcps, setMcps] = useState([]);
   const [prompts, setPrompts] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [xBookmarksReviewCount, setXBookmarksReviewCount] = useState(0);
   const [creatingPrompt, setCreatingPrompt] = useState(false);
   const [newPromptTitle, setNewPromptTitle] = useState('');
   const [newPromptCategory, setNewPromptCategory] = useState('UI component');
@@ -136,6 +147,8 @@ export default function App() {
   const [aiStatus, setAiStatus] = useState({ connected: false, models: [] });
 
   const [activeView, setActiveView] = useState('discover');
+  const [librarySubTab, setLibrarySubTab] = useState('all'); // all | xbookmarks
+  const [aiToolsTab, setAiToolsTab] = useState('all');
   const [activeCategory, setActiveCategory] = useState('All');
   const [activeCollectionId, setActiveCollectionId] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -146,6 +159,9 @@ export default function App() {
   const [openDropdown, setOpenDropdown] = useState(null); // null | 'sort' | 'filter' | 'density'
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [filterCategories, setFilterCategories] = useState([]);
+  const [filterSections, setFilterSections] = useState([]);
+  const [filterStyles, setFilterStyles] = useState([]);
+  const [filterMotions, setFilterMotions] = useState([]);
   const [filterMediaTypes, setFilterMediaTypes] = useState([]);
   const [filterSources, setFilterSources] = useState([]);
   const [filterTags, setFilterTags] = useState([]);
@@ -153,6 +169,10 @@ export default function App() {
   const [selectedItem, setSelectedItem] = useState(null);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState('ai');
+  const [xBookmarksInitialTab, setXBookmarksInitialTab] = useState('review');
+  const [showSetupChecklist, setShowSetupChecklist] = useState(false);
+  const [setupChecklist, setSetupChecklist] = useState(null);
   const [newModalTab, setNewModalTab] = useState(null); // null | 'media' | 'link'
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [renamingColId, setRenamingColId] = useState('');
@@ -160,14 +180,59 @@ export default function App() {
   const [pendingSaveItem, setPendingSaveItem] = useState(null);
   const [newColName, setNewColName] = useState('');
   const [lastCollectionId, setLastCollectionId] = useState('');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [contextMenu, setContextMenu] = useState(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [toast, setToast] = useState(null);
-  const [visibleCount, setVisibleCount] = useState(60);
+  const [visibleCount, setVisibleCount] = useState(48);
 
   const dragCounter = useRef(0);
   const loadMoreRef = useRef(null);
+  const scrollContainerRef = useRef(null);
+  const filterDropdownRef = useRef(null);
+  const sortDropdownRef = useRef(null);
+  const catSidebarRef = useRef(null);
+  const toastRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const discoverPollRef = useRef(null);
+  const copiedMcpTimerRef = useRef(null);
+  const copiedPromptTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (discoverPollRef.current) clearInterval(discoverPollRef.current);
+      if (copiedMcpTimerRef.current) clearTimeout(copiedMcpTimerRef.current);
+      if (copiedPromptTimerRef.current) clearTimeout(copiedPromptTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (openDropdown === 'filter' && filterDropdownRef.current) {
+      animateDropdownIn(filterDropdownRef.current);
+    } else if (openDropdown === 'sort' && sortDropdownRef.current) {
+      animateDropdownIn(sortDropdownRef.current);
+    }
+  }, [openDropdown]);
+
+  useEffect(() => {
+    if (toast && toastRef.current) {
+      animateToastIn(toastRef.current);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (activeView === 'discover' && catSidebarRef.current) {
+      animateSlidePanelIn(catSidebarRef.current, -16);
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    if (!initialLoading && scrollContainerRef.current) {
+      animateViewEnter(scrollContainerRef.current);
+    }
+  }, [activeView, activeCategory, activeCollectionId, activeSiteFilter, initialLoading]);
 
   const activeWorkspace = settings?.workspaceName || 'My Workspace';
 
@@ -186,20 +251,36 @@ export default function App() {
     [prompts, activeWorkspace]
   );
 
+  const workspaceProjects = useMemo(
+    () => projects.filter((p) => (p.workspace || 'My Workspace') === activeWorkspace),
+    [projects, activeWorkspace]
+  );
+
   const showToast = useCallback((msg) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast(msg);
-    setTimeout(() => {
+    toastTimerRef.current = setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 2400);
   }, []);
 
+  const loadSetupChecklist = useCallback(async () => {
+    try {
+      const res = await fetch('/api/setup/checklist');
+      if (res.ok) setSetupChecklist(await res.json());
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadVault = useCallback(async () => {
     try {
-      const [vaultRes, healthRes, skillsRes, mcpRes] = await Promise.all([
+      const [vaultRes, healthRes, skillsRes, mcpRes, checklistRes] = await Promise.all([
         fetch('/api/vault'),
         fetch('/api/health'),
         fetch('/api/skills'),
         fetch('/api/mcp/info'),
+        fetch('/api/setup/checklist'),
       ]);
       if (vaultRes.ok) {
         const data = await vaultRes.json();
@@ -208,6 +289,10 @@ export default function App() {
         setSites(data.sites || []);
         setMcps(data.mcps || []);
         setPrompts(data.prompts || []);
+        setProjects(data.projects || []);
+        setXBookmarksReviewCount(
+          (data.xBookmarks?.inbox || []).filter((it) => it.bucket !== 'filtered').length
+        );
         setSettings(data.settings || {});
         if (data.settings?.cardDensity) setCardDensity(data.settings.cardDensity);
       }
@@ -221,6 +306,9 @@ export default function App() {
       }
       if (mcpRes.ok) {
         setMcpInfo(await mcpRes.json());
+      }
+      if (checklistRes.ok) {
+        setSetupChecklist(await checklistRes.json());
       }
     } catch {
       showToast('Local backend unavailable');
@@ -269,26 +357,79 @@ export default function App() {
     [showToast]
   );
 
+  const handleCancelDiscoverRefresh = useCallback(async () => {
+    if (discoverPollRef.current) {
+      clearInterval(discoverPollRef.current);
+      discoverPollRef.current = null;
+    }
+    await fetch('/api/discover/cancel', { method: 'POST' }).catch(() => {});
+    setDiscoverLoading(false);
+    setDiscoverProgress(null);
+    showToast('Discover refresh cancelled');
+  }, [showToast]);
+
   const loadDiscover = useCallback(
     async (refresh = false) => {
       setDiscoverLoading(true);
       try {
-        const res = await fetch(`/api/discover${refresh ? '?refresh=1' : ''}`);
-        if (res.ok) {
-          const data = await res.json();
-          const list = data.items || [];
-          setDiscoverItems(list);
-          loadCoverage();
-          if (refresh) {
-            showToast(`Discover refreshed (${list.length} items)`);
+        if (!refresh) {
+          const res = await fetch('/api/discover');
+          if (res.ok) {
+            const data = await res.json();
+            setDiscoverItems(data.items || []);
+            loadCoverage();
           }
-        } else if (refresh) {
-          showToast('Failed to refresh Discover');
+          setDiscoverLoading(false);
+          return;
         }
+
+        // 1. Instantly reload any updates from disk first
+        const reloadRes = await fetch('/api/discover?reload=1');
+        if (reloadRes.ok) {
+          const reloadData = await reloadRes.json();
+          setDiscoverItems(reloadData.items || []);
+        }
+
+        // 2. Start background re-scrape and poll progress
+        const startRes = await fetch('/api/discover?refresh=1&async=1');
+        if (!startRes.ok) {
+          showToast('Failed to start Discover refresh');
+          setDiscoverLoading(false);
+          return;
+        }
+        const startData = await startRes.json();
+        if (startData.progress) setDiscoverProgress(startData.progress);
+        showToast('Refreshing Discover sources in background...');
+
+        if (discoverPollRef.current) clearInterval(discoverPollRef.current);
+        discoverPollRef.current = setInterval(async () => {
+          try {
+            const pRes = await fetch('/api/discover/progress');
+            if (!pRes.ok) return;
+            const prog = await pRes.json();
+            setDiscoverProgress(prog);
+            if (!prog.running) {
+              clearInterval(discoverPollRef.current);
+              discoverPollRef.current = null;
+              const finalRes = await fetch('/api/discover');
+              if (finalRes.ok) {
+                const finalData = await finalRes.json();
+                const list = finalData.items || [];
+                setDiscoverItems(list);
+                loadCoverage();
+                showToast(`Discover refreshed (${list.length} items)`);
+              }
+              setDiscoverLoading(false);
+              setDiscoverProgress(null);
+            }
+          } catch {
+            // ignore transient poll error
+          }
+        }, 1500);
       } catch {
         if (refresh) showToast('Could not reach local backend');
-      } finally {
         setDiscoverLoading(false);
+        setDiscoverProgress(null);
       }
     },
     [showToast, loadCoverage]
@@ -402,48 +543,224 @@ export default function App() {
   );
 
   // Save Discover item or move existing item into a Collection
+  const toggleSelectItem = useCallback((id) => {
+    if (!id) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds((prev) => (prev.size > 0 ? new Set() : prev));
+  }, []);
+
   const handleSaveToCollection = useCallback(
-    async (item, collectionId) => {
+    async (itemOrItems, collectionId) => {
+      const list = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
+      if (list.length === 0) return;
       if (collectionId) setLastCollectionId(collectionId);
+      const colName = collections.find((c) => c.id === collectionId)?.name || 'Collection';
+
+      const discoverList = list.filter((it) => it.isDiscover);
+      const libraryIds = list.filter((it) => !it.isDiscover).map((it) => it.id);
+
       try {
-        if (item.isDiscover) {
+        let addedDiscover = 0;
+        for (const dItem of discoverList) {
           const res = await fetch('/api/discover/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ item, collectionId, workspace: activeWorkspace }),
+            body: JSON.stringify({ item: dItem, collectionId, workspace: activeWorkspace }),
           });
-          if (!res.ok) {
-            showToast('Failed to save resource');
-            return;
+          if (res.ok) {
+            const data = await res.json();
+            if (!data.duplicate && data.item) {
+              addedDiscover += 1;
+              setItems((prev) => (prev.some((it) => it.id === data.item.id) ? prev : [data.item, ...prev]));
+            }
           }
-          const data = await res.json();
-          const colName = collections.find((c) => c.id === collectionId)?.name || 'Collection';
-          if (data.duplicate) {
-            showToast(`Already in "${colName}"`);
-            return;
-          }
-          setItems((prev) => (prev.some((it) => it.id === data.item.id) ? prev : [data.item, ...prev]));
-          showToast(`Saved to "${colName}"`);
-        } else {
-          const res = await fetch(`/api/items/${item.id}`, {
-            method: 'PATCH',
+        }
+
+        if (libraryIds.length > 0) {
+          const res = await fetch('/api/items/bulk', {
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collectionId }),
+            body: JSON.stringify({ action: 'add_collection', ids: libraryIds, collectionId }),
           });
-          if (!res.ok) {
-            showToast('Failed to move resource');
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.items)) setItems(data.items);
+          } else {
+            showToast('Failed to add to collection');
             return;
           }
-          const updated = await res.json();
-          setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
-          const colName = collections.find((c) => c.id === collectionId)?.name || 'Collection';
-          showToast(`Moved to "${colName}"`);
+        }
+
+        if (list.length === 1 && discoverList.length === 1 && addedDiscover === 0) {
+          showToast(`Already in "${colName}"`);
+        } else {
+          showToast(`Bookmarked ${list.length > 1 ? `${list.length} items ` : ''}to "${colName}"`);
+        }
+        clearSelection();
+      } catch {
+        showToast('Could not reach local backend');
+      }
+    },
+    [activeWorkspace, collections, showToast, clearSelection]
+  );
+
+  const handleMoveToCollection = useCallback(
+    async (targetItems, collectionId, fromCollectionId = '') => {
+      const list = Array.isArray(targetItems) ? targetItems : [targetItems];
+      if (list.length === 0 || !collectionId) return;
+      setLastCollectionId(collectionId);
+      const colName = collections.find((c) => c.id === collectionId)?.name || 'Collection';
+
+      const discoverList = list.filter((it) => it.isDiscover);
+      const libraryIds = list.filter((it) => !it.isDiscover).map((it) => it.id);
+
+      try {
+        for (const dItem of discoverList) {
+          const res = await fetch('/api/discover/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item: dItem, collectionId, workspace: activeWorkspace }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.item) {
+              setItems((prev) => (prev.some((it) => it.id === data.item.id) ? prev : [data.item, ...prev]));
+            }
+          }
+        }
+        if (libraryIds.length > 0) {
+          const res = await fetch('/api/items/bulk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'move_collection',
+              ids: libraryIds,
+              collectionId,
+              fromCollectionId,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.items)) setItems(data.items);
+          } else {
+            showToast('Failed to move items');
+            return;
+          }
+        }
+        showToast(`Moved ${list.length > 1 ? `${list.length} items ` : ''}to "${colName}"`);
+        clearSelection();
+      } catch {
+        showToast('Could not reach local backend');
+      }
+    },
+    [activeWorkspace, collections, showToast, clearSelection]
+  );
+
+  const handleRemoveFromCollection = useCallback(
+    async (targetItems, collectionId = '') => {
+      const list = (Array.isArray(targetItems) ? targetItems : [targetItems]).filter((it) => !it.isDiscover);
+      if (list.length === 0) return;
+      try {
+        const res = await fetch('/api/items/bulk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'remove_collection',
+            ids: list.map((it) => it.id),
+            collectionId,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.items)) setItems(data.items);
+          showToast(
+            collectionId
+              ? `Removed ${list.length > 1 ? `${list.length} items ` : ''}from collection`
+              : `Cleared collections on ${list.length} item(s)`
+          );
+          clearSelection();
+        } else {
+          showToast('Failed to remove from collection');
         }
       } catch {
         showToast('Could not reach local backend');
       }
     },
-    [activeWorkspace, collections, showToast]
+    [showToast, clearSelection]
+  );
+
+  const handleHideItems = useCallback(
+    async (targetItems) => {
+      const list = Array.isArray(targetItems) ? targetItems : [targetItems];
+      if (list.length === 0) return;
+      const libraryIds = list.filter((it) => !it.isDiscover).map((it) => it.id);
+      const discoverIds = list.filter((it) => it.isDiscover).map((it) => it.id);
+
+      try {
+        if (libraryIds.length > 0) {
+          const res = await fetch('/api/items/bulk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'hide', ids: libraryIds }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.items)) setItems(data.items);
+          }
+        }
+        if (discoverIds.length > 0) {
+          const prevHidden = settings?.hiddenDiscoverIds || [];
+          const nextHidden = Array.from(new Set([...prevHidden, ...discoverIds]));
+          setSettings((prev) => ({ ...prev, hiddenDiscoverIds: nextHidden }));
+          await fetch('/api/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ hiddenDiscoverIds: nextHidden }),
+          });
+        }
+        showToast(`Hidden ${list.length} item${list.length > 1 ? 's' : ''}`);
+        clearSelection();
+      } catch {
+        showToast('Failed to hide items');
+      }
+    },
+    [settings?.hiddenDiscoverIds, showToast, clearSelection]
+  );
+
+  const handleDeleteBulk = useCallback(
+    async (targetItems) => {
+      const ids = (Array.isArray(targetItems) ? targetItems : [targetItems])
+        .filter((it) => !it.isDiscover)
+        .map((it) => it.id);
+      if (ids.length === 0) return;
+      if (!window.confirm(`Delete ${ids.length} item(s) from your local vault?`)) return;
+      try {
+        const res = await fetch('/api/items/bulk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', ids }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.items)) setItems(data.items);
+          showToast(`Deleted ${ids.length} item(s)`);
+          clearSelection();
+        } else {
+          showToast('Failed to delete items');
+        }
+      } catch {
+        showToast('Failed to delete items');
+      }
+    },
+    [showToast, clearSelection]
   );
 
   const handleQuickSaveLast = useCallback(
@@ -509,15 +826,11 @@ export default function App() {
         e.preventDefault();
         setNewModalTab('media');
       } else if (e.key === 'Escape') {
-        setSelectedItem(null);
         setSelectedSkill(null);
-        setShowSearchModal(false);
-        setShowFilterModal(false);
         setShowSettings(false);
         setNewModalTab(null);
         setCreatingCollection(false);
         setRenamingColId('');
-        setContextMenu(null);
         setOpenDropdown(null);
       }
     };
@@ -559,22 +872,37 @@ export default function App() {
   };
 
   // Item CRUD
-  const handleUpdateItem = useCallback(async (id, patch) => {
-    const res = await fetch(`/api/items/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    if (res.ok) {
-      const updated = await res.json();
-      setItems((prev) => prev.map((it) => (it.id === id ? updated : it)));
-      setSelectedItem((prev) => (prev?.id === id ? updated : prev));
-    }
-  }, []);
+  const handleUpdateItem = useCallback(
+    async (id, patch) => {
+      try {
+        const res = await fetch(`/api/items/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        if (res.ok) {
+          const updated = await res.json();
+          setItems((prev) => prev.map((it) => (it.id === id ? updated : it)));
+          setSelectedItem((prev) => (prev?.id === id ? updated : prev));
+        } else {
+          showToast('Failed to update item');
+        }
+      } catch {
+        showToast('Could not reach local backend');
+      }
+    },
+    [showToast]
+  );
 
-  const handleToggleFavorite = useCallback(
-    (it) => handleUpdateItem(it.id, { favorite: !it.favorite }),
-    [handleUpdateItem]
+  const handleQuickHoldAction = useCallback(
+    (item) => {
+      if (activeView === 'collections' && activeCollectionId && !item.isDiscover) {
+        handleRemoveFromCollection([item], activeCollectionId);
+        return;
+      }
+      handleQuickSaveLast(item);
+    },
+    [activeView, activeCollectionId, handleRemoveFromCollection, handleQuickSaveLast]
   );
 
   const handleDeleteItem = async (id) => {
@@ -594,18 +922,24 @@ export default function App() {
   };
 
   const handleReanalyze = async (id) => {
-    const res = await fetch(`/api/items/${id}/analyze`, { method: 'POST' });
-    if (res.ok) {
-      const updated = await res.json();
-      setItems((prev) => prev.map((it) => (it.id === id ? updated : it)));
-      setSelectedItem(updated);
-      showToast(`Analyzed via ${updated.aiSource}`);
+    try {
+      const res = await fetch(`/api/items/${id}/analyze`, { method: 'POST' });
+      if (res.ok) {
+        const updated = await res.json();
+        setItems((prev) => prev.map((it) => (it.id === id ? updated : it)));
+        setSelectedItem(updated);
+        showToast(`Analyzed via ${updated.aiSource}`);
+      } else {
+        showToast('Failed to analyze item');
+      }
+    } catch {
+      showToast('Could not reach local backend');
     }
   };
 
   const handleCopyHex = useCallback(
     (hex) => {
-      navigator.clipboard.writeText(hex);
+      navigator.clipboard.writeText(hex).catch(() => {});
       showToast(`Copied ${hex}`);
     },
     [showToast]
@@ -616,22 +950,28 @@ export default function App() {
     if (!newColName.trim()) return;
     const colors = ['#f97316', '#3b82f6', '#22c55e', '#a855f7', '#ec4899'];
     const color = colors[collections.length % colors.length];
-    const res = await fetch('/api/collections', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newColName.trim(), color, workspace: activeWorkspace }),
-    });
-    if (res.ok) {
-      const created = await res.json();
-      setCollections((prev) => [...prev, created]);
-      if (pendingSaveItem) {
-        await handleSaveToCollection(pendingSaveItem, created.id);
-        setPendingSaveItem(null);
+    try {
+      const res = await fetch('/api/collections', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newColName.trim(), color, workspace: activeWorkspace }),
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setCollections((prev) => [...prev, created]);
+        if (pendingSaveItem) {
+          await handleSaveToCollection(pendingSaveItem, created.id);
+          setPendingSaveItem(null);
+        } else {
+          showToast(`Created collection "${created.name}"`);
+        }
+        setNewColName('');
+        setCreatingCollection(false);
       } else {
-        showToast(`Created collection "${created.name}"`);
+        showToast('Failed to create collection');
       }
-      setNewColName('');
-      setCreatingCollection(false);
+    } catch {
+      showToast('Could not reach local backend');
     }
   };
 
@@ -735,7 +1075,6 @@ export default function App() {
 
   const handleSaveSettings = async (nextSettings) => {
     const discoverChanged =
-      nextSettings.enableDribbble !== settings?.enableDribbble ||
       nextSettings.enableGodly !== settings?.enableGodly ||
       nextSettings.enableUiLibraries !== settings?.enableUiLibraries ||
       (nextSettings.freeApiUrl || '') !== (settings?.freeApiUrl || '') ||
@@ -755,9 +1094,42 @@ export default function App() {
     }
   };
 
+  const handleSaveSmartCollection = useCallback(
+    async ({ name, rules }) => {
+      try {
+        const res = await fetch('/api/collections', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            color: '#a855f7',
+            workspace: activeWorkspace,
+            isSmart: true,
+            smartScope: activeView === 'discover' ? 'all' : 'library',
+            rules,
+          }),
+        });
+        if (res.ok) {
+          const created = await res.json();
+          setCollections((prev) => [...prev, created]);
+          showToast(`Created Smart Collection "${created.name}"`);
+        }
+      } catch {
+        showToast('Failed to create Smart Collection');
+      }
+    },
+    [activeWorkspace, activeView, showToast]
+  );
+
+  const hiddenDiscoverIds = useMemo(
+    () => new Set(settings?.hiddenDiscoverIds || []),
+    [settings?.hiddenDiscoverIds]
+  );
+
   // Filtered items
   const filteredItems = useMemo(() => {
     let list = activeView === 'discover' ? discoverItems : workspaceItems;
+    list = list.filter((it) => !it.hidden && !(it.isDiscover && hiddenDiscoverIds.has(it.id)));
 
     if (activeView === 'discover') {
       if (activeSiteFilter) {
@@ -767,13 +1139,27 @@ export default function App() {
         list = list.filter(
           (it) => (it.category || '').toLowerCase() === activeCategory.toLowerCase()
         );
+      } else if (!activeSiteFilter) {
+        // Keep the main "All" Discover feed high-signal by excluding single-glyph icons (viewable under "Icon")
+        list = list.filter((it) => (it.category || '').toLowerCase() !== 'icon');
       }
     } else if (activeView === 'collections' && activeCollectionId) {
-      list = list.filter((it) =>
-        Array.isArray(it.collectionIds)
-          ? it.collectionIds.includes(activeCollectionId)
-          : it.collectionId === activeCollectionId
-      );
+      const targetCol = workspaceCollections.find((c) => c.id === activeCollectionId);
+      if (targetCol?.isSmart) {
+        const smartPool =
+          targetCol.smartScope === 'library'
+            ? workspaceItems
+            : targetCol.smartScope === 'discover'
+            ? discoverItems
+            : [...workspaceItems, ...discoverItems];
+        list = smartPool.filter((it) => matchesSmartRules(it, targetCol.rules));
+      } else {
+        list = list.filter((it) =>
+          Array.isArray(it.collectionIds)
+            ? it.collectionIds.includes(activeCollectionId)
+            : it.collectionId === activeCollectionId
+        );
+      }
     }
 
     if (mediaFilter === 'images') {
@@ -789,9 +1175,19 @@ export default function App() {
     }
 
     if (filterCategories.length > 0) {
+      const catSet = new Set(filterCategories.map((c) => canonicalizeDesignType(c, c).toLowerCase()));
       list = list.filter((it) =>
-        filterCategories.includes(it.category || 'UI component')
+        catSet.has(canonicalizeDesignType(it.category, 'UI component').toLowerCase())
       );
+    }
+    if (filterSections.length > 0) {
+      list = list.filter((it) => filterSections.includes(inferItemProperties(it).section || ''));
+    }
+    if (filterStyles.length > 0) {
+      list = list.filter((it) => filterStyles.includes(inferItemProperties(it).style || ''));
+    }
+    if (filterMotions.length > 0) {
+      list = list.filter((it) => filterMotions.includes(inferItemProperties(it).motion || ''));
     }
     if (filterMediaTypes.length > 0) {
       list = list.filter((it) => {
@@ -807,8 +1203,9 @@ export default function App() {
       );
     }
     if (filterTags.length > 0) {
+      const tagSet = new Set(filterTags.map((t) => String(t).toLowerCase()));
       list = list.filter((it) =>
-        (it.tags || []).some((tag) => filterTags.includes(tag))
+        (it.tags || []).some((tag) => tagSet.has(String(tag).toLowerCase()))
       );
     }
 
@@ -830,13 +1227,21 @@ export default function App() {
     sortOrder,
     mediaFilter,
     filterCategories,
+    filterSections,
+    filterStyles,
+    filterMotions,
     filterMediaTypes,
     filterSources,
     filterTags,
+    workspaceCollections,
+    hiddenDiscoverIds,
   ]);
 
   useEffect(() => {
-    setVisibleCount(60);
+    setVisibleCount(48);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
   }, [
     activeView,
     activeCategory,
@@ -845,9 +1250,14 @@ export default function App() {
     mediaFilter,
     sortOrder,
     filterCategories,
+    filterSections,
+    filterStyles,
+    filterMotions,
     filterMediaTypes,
     filterSources,
     filterTags,
+    workspaceCollections,
+    hiddenDiscoverIds,
   ]);
 
   useEffect(() => {
@@ -856,14 +1266,14 @@ export default function App() {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
-          setVisibleCount((c) => Math.min(filteredItems.length, c + 60));
+          setVisibleCount((c) => Math.min(filteredItems.length, c + 48));
         }
       },
-      { rootMargin: '400px' }
+      { root: scrollContainerRef.current || null, rootMargin: '800px' }
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visibleCount, filteredItems.length]);
+  }, [visibleCount, filteredItems.length, activeView, activeCollectionId, activeSiteFilter, initialLoading]);
 
   const savedMediaSet = useMemo(() => {
     const set = new Set();
@@ -888,13 +1298,15 @@ export default function App() {
   );
 
   const discoverCategoryCounts = useMemo(() => {
-    const counts = { All: discoverItems.length };
+    const counts = { All: 0 };
     for (const it of discoverItems) {
+      if (it.hidden || hiddenDiscoverIds.has(it.id)) continue;
       const cat = (it.category || '').toLowerCase();
+      if (cat !== 'icon') counts.All += 1;
       counts[cat] = (counts[cat] || 0) + 1;
     }
     return counts;
-  }, [discoverItems]);
+  }, [discoverItems, hiddenDiscoverIds]);
 
   const siteItemCounts = useMemo(() => {
     const map = new Map();
@@ -917,23 +1329,135 @@ export default function App() {
         map.get(cid).push(it);
       }
     }
+    for (const col of workspaceCollections) {
+      if (!col.isSmart) continue;
+      const pool =
+        col.smartScope === 'library'
+          ? workspaceItems
+          : col.smartScope === 'discover'
+          ? discoverItems
+          : allCombinedItems;
+      map.set(
+        col.id,
+        pool.filter((it) => matchesSmartRules(it, col.rules))
+      );
+    }
     return map;
-  }, [workspaceItems]);
+  }, [workspaceItems, workspaceCollections, discoverItems, allCombinedItems]);
 
-  const handleCardContextMenu = useCallback((e, it) => {
-    setContextMenu({ type: 'item', item: it, x: e.clientX, y: e.clientY });
-  }, []);
+  const handleCardContextMenu = useCallback(
+    (e, it) => {
+      let x = e.clientX;
+      let y = e.clientY;
+      if (!x && !y && e.currentTarget?.getBoundingClientRect) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        x = Math.round(rect.left + rect.width / 2);
+        y = Math.round(rect.bottom);
+      }
+      if (selectedIds.size > 0 && selectedIds.has(it.id)) {
+        const pool = activeView === 'discover' ? discoverItems : workspaceItems;
+        const selectedList = pool.filter((p) => selectedIds.has(p.id));
+        setContextMenu({
+          type: 'item',
+          item: it,
+          items: selectedList.length > 0 ? selectedList : [it],
+          x,
+          y,
+        });
+      } else {
+        setContextMenu({ type: 'item', item: it, items: [it], x, y });
+      }
+    },
+    [selectedIds, activeView, discoverItems, workspaceItems]
+  );
 
   const handleToggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), []);
 
   const handleSelectView = useCallback((view, colId = '') => {
+    clearSelection();
+    if (view === 'xbookmarks') {
+      setActiveView('library');
+      setLibrarySubTab('xbookmarks');
+      setActiveCollectionId('');
+      setActiveSiteFilter('');
+      return;
+    }
+    if (view === 'library') {
+      setActiveView('library');
+      setLibrarySubTab('all');
+      setActiveCollectionId('');
+      setActiveSiteFilter('');
+      return;
+    }
+    if (view === 'skills' || view === 'mcps' || view === 'prompts') {
+      setActiveView('aitools');
+      setAiToolsTab(view);
+      setActiveCollectionId('');
+      setActiveSiteFilter('');
+      return;
+    }
+    if (view === 'aitools') {
+      setActiveView('aitools');
+      if (colId) setAiToolsTab(colId);
+      setActiveCollectionId('');
+      setActiveSiteFilter('');
+      return;
+    }
     setActiveView(view);
     setActiveCollectionId(colId);
     if (view !== 'discover') setActiveSiteFilter('');
   }, []);
 
+  const handleOpenSearch = useCallback(() => setShowSearchModal(true), []);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsInitialTab('ai');
+    setShowSettings(true);
+  }, []);
+  const handleToggleChecklist = useCallback(() => {
+    setShowSetupChecklist((v) => {
+      const next = !v;
+      if (next) loadSetupChecklist();
+      return next;
+    });
+  }, [loadSetupChecklist]);
+  const handleOpenNewMedia = useCallback(() => setNewModalTab('media'), []);
+  const handleSelectWorkspace = useCallback((ws) => {
+    setSettings((prev) => ({ ...prev, workspaceName: ws }));
+    setActiveCollectionId('');
+    fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceName: ws }),
+    }).catch(() => {});
+  }, []);
+  const handleCreateWorkspace = useCallback(
+    async (ws) => {
+      const trimmed = String(ws || '').trim();
+      if (!trimmed) return;
+      const existing = settings?.workspaces || ['My Workspace'];
+      const nextList = existing.includes(trimmed) ? existing : [...existing, trimmed];
+      setSettings((prev) => ({ ...prev, workspaceName: trimmed, workspaces: nextList }));
+      setActiveCollectionId('');
+      showToast(`Switched to "${trimmed}"`);
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspaceName: trimmed, workspaces: nextList }),
+        });
+        if (!res.ok) showToast('Failed to save workspace');
+      } catch {
+        showToast('Failed to save workspace');
+      }
+    },
+    [settings?.workspaces, showToast]
+  );
+
   const hasActiveFilters =
     filterCategories.length > 0 ||
+    filterSections.length > 0 ||
+    filterStyles.length > 0 ||
+    filterMotions.length > 0 ||
     filterMediaTypes.length > 0 ||
     filterSources.length > 0 ||
     filterTags.length > 0 ||
@@ -942,6 +1466,9 @@ export default function App() {
 
   const clearAllFilters = () => {
     setFilterCategories([]);
+    setFilterSections([]);
+    setFilterStyles([]);
+    setFilterMotions([]);
     setFilterMediaTypes([]);
     setFilterSources([]);
     setFilterTags([]);
@@ -951,17 +1478,6 @@ export default function App() {
       setActiveSiteFilter('');
     }
   };
-
-  const gridColsClass =
-    cardDensity <= 2
-      ? 'columns-1 sm:columns-2'
-      : cardDensity === 3
-      ? 'columns-1 sm:columns-2 lg:columns-3'
-      : cardDensity === 4
-      ? 'columns-1 sm:columns-2 lg:columns-3 xl:columns-4'
-      : cardDensity === 5
-      ? 'columns-2 sm:columns-3 lg:columns-4 xl:columns-5'
-      : 'columns-2 sm:columns-3 lg:columns-5 xl:columns-6';
 
   const currentMeta = VIEW_META[activeView] || VIEW_META.discover;
   const CurrentIcon = currentMeta.icon;
@@ -994,6 +1510,7 @@ export default function App() {
           collapsed={sidebarCollapsed}
           onToggleCollapse={handleToggleSidebar}
           activeView={activeView}
+          activeCollectionId={activeCollectionId}
           setActiveView={handleSelectView}
           collections={workspaceCollections}
           myItemsCount={workspaceItems.length}
@@ -1001,35 +1518,19 @@ export default function App() {
           skillsCount={skills.length}
           mcpsCount={mcps.length}
           promptsCount={workspacePrompts.length}
+          projectsCount={workspaceProjects.length}
+          xBookmarksReviewCount={xBookmarksReviewCount}
+          setupRemainingCount={setupChecklist?.remainingCount || 0}
+          setupDismissed={Boolean(setupChecklist?.dismissed)}
           workspaceName={settings?.workspaceName || 'My Workspace'}
           workspaces={settings?.workspaces || ['My Workspace']}
-          onSelectWorkspace={(ws) => {
-            const next = { ...settings, workspaceName: ws };
-            setSettings(next);
-            setActiveCollectionId('');
-            fetch('/api/settings', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ workspaceName: ws }),
-            }).catch(() => {});
-          }}
-          onCreateWorkspace={(ws) => {
-            const existing = settings?.workspaces || ['My Workspace'];
-            const nextList = existing.includes(ws) ? existing : [...existing, ws];
-            const next = { ...settings, workspaceName: ws, workspaces: nextList };
-            setSettings(next);
-            setActiveCollectionId('');
-            fetch('/api/settings', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ workspaceName: ws, workspaces: nextList }),
-            }).catch(() => {});
-            showToast(`Switched to "${ws}"`);
-          }}
+          onSelectWorkspace={handleSelectWorkspace}
+          onCreateWorkspace={handleCreateWorkspace}
           aiStatus={aiStatus}
-          onOpenSearch={() => setShowSearchModal(true)}
-          onOpenSettings={() => setShowSettings(true)}
-          onOpenNew={() => setNewModalTab('media')}
+          onOpenSearch={handleOpenSearch}
+          onOpenSettings={handleOpenSettings}
+          onToggleChecklist={handleToggleChecklist}
+          onOpenNew={handleOpenNewMedia}
         />
 
         {/* Main Panel (#1c1c1e) */}
@@ -1076,15 +1577,22 @@ export default function App() {
             {/* Right Controls */}
             <div className="flex items-center gap-2.5">
               {activeView === 'discover' && (
-                <button
-                  onClick={() => loadDiscover(true)}
-                  disabled={discoverLoading}
-                  title="Refresh Discover Feed"
-                  className="flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#252528] px-2.5 py-1 text-[11px] text-white/80 hover:bg-[#2f2f34]"
-                >
-                  <RefreshCw className={`size-3 ${discoverLoading ? 'animate-spin' : ''}`} />
-                  <span className="hidden sm:inline">Refresh</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => (discoverLoading ? handleCancelDiscoverRefresh() : loadDiscover(true))}
+                    title={discoverLoading ? 'Click to cancel Discover refresh' : 'Reload cache & refresh Discover Feed'}
+                    className="flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#252528] px-2.5 py-1 text-[11px] text-white/80 hover:bg-[#2f2f34]"
+                  >
+                    <RefreshCw className={`size-3 ${discoverLoading ? 'animate-spin text-[#60a5fa]' : ''}`} />
+                    <span className="hidden sm:inline">
+                      {discoverLoading && discoverProgress?.totalSources > 0
+                        ? `${discoverProgress.completedSources || 0}/${discoverProgress.totalSources}`
+                        : discoverLoading
+                        ? 'Refreshing...'
+                        : 'Refresh'}
+                    </span>
+                  </button>
+                </div>
               )}
 
               {showVisualControls && (
@@ -1103,7 +1611,7 @@ export default function App() {
                     }).catch(() => {});
                   }}
                   title="Card size"
-                  className="kuro-slider hidden w-20 sm:block"
+                  className="designmedia-slider hidden w-20 sm:block"
                 />
               )}
 
@@ -1126,6 +1634,7 @@ export default function App() {
                   </button>
                   {openDropdown === 'filter' && (
                     <div
+                      ref={filterDropdownRef}
                       onMouseLeave={() => setOpenDropdown(null)}
                       className="absolute right-0 z-40 mt-1.5 w-40 rounded-xl border border-white/[0.1] bg-[#1c1c1f] p-1 shadow-xl"
                     >
@@ -1178,6 +1687,7 @@ export default function App() {
                   </button>
                   {openDropdown === 'sort' && (
                     <div
+                      ref={sortDropdownRef}
                       onMouseLeave={() => setOpenDropdown(null)}
                       className="absolute right-0 z-40 mt-1.5 w-36 rounded-xl border border-white/[0.1] bg-[#1c1c1f] p-1 shadow-xl"
                     >
@@ -1226,7 +1736,7 @@ export default function App() {
           <div className="flex min-h-0 flex-1">
             {/* Discover Categories Sub-Sidebar */}
             {activeView === 'discover' && (
-              <div className="hidden w-[185px] shrink-0 overflow-y-auto border-r border-white/[0.06] p-3 md:block">
+              <div ref={catSidebarRef} className="hidden w-[185px] shrink-0 overflow-y-auto border-r border-white/[0.06] p-3 md:block">
                 <div className="mb-2.5 px-2 text-[12px] font-medium text-white/55">
                   Categories
                 </div>
@@ -1260,6 +1770,7 @@ export default function App() {
 
             {/* Main Scrollable Content (keyed by view to prevent cross-tab image bleed) */}
             <div
+              ref={scrollContainerRef}
               key={`${activeView}-${activeCollectionId}-${activeSiteFilter}`}
               onContextMenu={(e) => {
                 if (activeView === 'collections' || activeView === 'library') {
@@ -1270,468 +1781,125 @@ export default function App() {
               }}
               className="flex-1 overflow-y-auto p-4"
             >
-              {activeView === 'skills' ? (
-                /* Skills View */
+              {activeView === 'projects' ? (
+                <ProjectsView
+                  projects={workspaceProjects}
+                  collections={workspaceCollections}
+                  prompts={workspacePrompts}
+                  items={allCombinedItems}
+                  collectionItemsMap={collectionItemsMap}
+                  workspace={activeWorkspace}
+                  onProjectsChanged={loadVault}
+                  onSelectItem={setSelectedItem}
+                  showToast={showToast}
+                />
+              ) : activeView === 'library' ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-1 items-center gap-2 min-w-[260px]">
-                      <input
-                        value={skillUrlInput}
-                        onChange={(e) => setSkillUrlInput(e.target.value)}
-                        placeholder="Paste SKILL.md URL (e.g. https://monid.ai/SKILL.md)..."
-                        className="flex-1 rounded-lg border border-white/10 bg-[#222225] px-3 py-2 font-mono text-[12px] text-white outline-none focus:border-[#22c55e]"
-                      />
+                    <div className="inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#18181b] p-1">
                       <button
-                        disabled={!skillUrlInput.trim()}
-                        onClick={async () => {
-                          const r = await fetch('/api/skills/install', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ url: skillUrlInput.trim() }),
-                          });
-                          const d = await r.json();
-                          if (d.ok) {
-                            setSkillUrlInput('');
-                            showToast(`Installed skill "${d.folder}"`);
-                            loadVault();
-                          } else {
-                            showToast(d.error || 'Failed to install skill');
-                          }
-                        }}
-                        className="rounded-lg bg-[#22c55e] px-3.5 py-2 text-[12px] font-semibold text-[#0d1f12] hover:bg-[#16a34a] disabled:opacity-40"
+                        type="button"
+                        onClick={() => setLibrarySubTab('all')}
+                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                          librarySubTab === 'all'
+                            ? 'bg-white/[0.1] text-white shadow-sm'
+                            : 'text-white/55 hover:text-white/85'
+                        }`}
                       >
-                        Install Skill
+                        <ImageIcon className="size-3.5" />
+                        <span>All Saved</span>
+                        <span className="rounded-md bg-white/10 px-1.5 py-0.2 font-mono text-[10px]">
+                          {workspaceItems.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLibrarySubTab('xbookmarks')}
+                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                          librarySubTab === 'xbookmarks'
+                            ? 'bg-white/[0.1] text-white shadow-sm'
+                            : 'text-white/55 hover:text-white/85'
+                        }`}
+                      >
+                        <Inbox className="size-3.5 text-[#38bdf8]" />
+                        <span>X Bookmarks</span>
+                        {xBookmarksReviewCount > 0 && (
+                          <span className="rounded-md bg-[#0ea5e9]/20 px-1.5 py-0.2 font-mono text-[10px] text-[#38bdf8]">
+                            {xBookmarksReviewCount}
+                          </span>
+                        )}
                       </button>
                     </div>
-                    <button
-                      onClick={() => setCreatingSkill((v) => !v)}
-                      className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#252528] px-3 py-2 text-[12px] font-semibold text-white hover:bg-[#2f2f34]"
-                    >
-                      <Plus className="size-3.5" />
-                      <span>Create Skill</span>
-                    </button>
                   </div>
 
-                  {creatingSkill && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!newSkillName.trim()) return;
-                        const r = await fetch('/api/skills/install', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                            name: newSkillName,
-                            description: newSkillDesc,
-                            instructions: newSkillBody,
-                          }),
-                        });
-                        if (r.ok) {
-                          setNewSkillName('');
-                          setNewSkillDesc('');
-                          setNewSkillBody('');
-                          setCreatingSkill(false);
-                          showToast('Created custom skill');
-                          loadVault();
-                        }
+                  {librarySubTab === 'xbookmarks' ? (
+                    <XBookmarksView
+                      initialSubTab={xBookmarksInitialTab}
+                      collections={workspaceCollections}
+                      workspace={activeWorkspace}
+                      aiStatus={aiStatus}
+                      onVaultChanged={loadVault}
+                      onNavigateView={(view) => {
+                        setActiveView(view);
+                        setActiveCollectionId('');
                       }}
-                      className="space-y-2.5 rounded-xl border border-white/10 bg-[#222225] p-4"
-                    >
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <input
-                          autoFocus
-                          value={newSkillName}
-                          onChange={(e) => setNewSkillName(e.target.value)}
-                          placeholder="Skill name (e.g. my-design-rules)"
-                          className="rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                        />
-                        <input
-                          value={newSkillDesc}
-                          onChange={(e) => setNewSkillDesc(e.target.value)}
-                          placeholder="Short description"
-                          className="rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                        />
-                      </div>
-                      <textarea
-                        rows={3}
-                        value={newSkillBody}
-                        onChange={(e) => setNewSkillBody(e.target.value)}
-                        placeholder="Markdown instructions for the AI..."
-                        className="w-full rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                      />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCreatingSkill(false)}
-                          className="rounded-lg px-3 py-1.5 text-[12px] text-white/60 hover:bg-white/10"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-[#22c55e] px-4 py-1.5 text-[12px] font-semibold text-[#0d1f12]"
-                        >
-                          Save Skill
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {skills.map((sk) => (
-                      <div
-                        key={sk.id}
-                        onClick={() => setSelectedSkill(sk)}
-                        className="flex cursor-pointer flex-col justify-between rounded-[12px] border border-white/[0.08] bg-[#222225] p-4 transition-colors hover:border-white/20 hover:bg-[#26262a]"
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[14px] font-semibold text-white">
-                                {sk.name}
-                              </span>
-                              <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-white/60">
-                                {sk.scope}
-                              </span>
-                            </div>
-                            {sk.scope === 'local' && (
-                              <button
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  await fetch(`/api/skills/${sk.folder}`, { method: 'DELETE' });
-                                  loadVault();
-                                }}
-                                className="rounded p-1 text-white/40 hover:bg-white/10 hover:text-red-400"
-                              >
-                                <Trash2 className="size-3.5" />
-                              </button>
-                            )}
-                          </div>
-                          <p className="mt-2 line-clamp-2 text-[12px] leading-relaxed text-white/55">
-                            {sk.description}
-                          </p>
-                        </div>
-                        <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-white/45">
-                          <span className="truncate font-mono text-[10px]">{sk.folder}/SKILL.md</span>
-                          <span className="shrink-0 text-[#4ade80]">View →</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : activeView === 'mcps' ? (
-                /* MCPs View */
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <p className="text-[12px] text-white/55">
-                      Manage your MCP servers and copy ready-to-send setup prompts for Claude, Cursor, or Antigravity.
-                    </p>
-                    <button
-                      onClick={() => setCreatingMcp((v) => !v)}
-                      className="flex items-center gap-1.5 rounded-lg bg-[#a855f7] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#9333ea]"
-                    >
-                      <Plus className="size-3.5" />
-                      <span>Add MCP</span>
-                    </button>
-                  </div>
-
-                  {creatingMcp && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!newMcpName.trim()) return;
-                        const r = await fetch('/api/mcps', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                            name: newMcpName,
-                            transport: newMcpUrl.startsWith('http') ? 'http' : 'stdio',
-                            url: newMcpUrl.startsWith('http') ? newMcpUrl : '',
-                            command: newMcpUrl.startsWith('http') ? '' : newMcpUrl,
-                            description: newMcpDesc,
-                          }),
-                        });
-                        if (r.ok) {
-                          const created = await r.json();
-                          setMcps((prev) => [...prev, created]);
-                          setNewMcpName('');
-                          setNewMcpUrl('');
-                          setNewMcpDesc('');
-                          setCreatingMcp(false);
-                          showToast(`Added MCP "${created.name}"`);
-                        }
+                      onOpenSettings={(tabName = 'x') => {
+                        setSettingsInitialTab(tabName);
+                        setShowSettings(true);
                       }}
-                      className="space-y-2.5 rounded-xl border border-white/10 bg-[#222225] p-4"
-                    >
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <input
-                          autoFocus
-                          value={newMcpName}
-                          onChange={(e) => setNewMcpName(e.target.value)}
-                          placeholder="MCP Name (e.g. Figma MCP)"
-                          className="rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                        />
-                        <input
-                          value={newMcpUrl}
-                          onChange={(e) => setNewMcpUrl(e.target.value)}
-                          placeholder="URL (https://...) or stdio command"
-                          className="rounded-lg border border-white/10 bg-[#141416] px-3 py-2 font-mono text-[12px] text-white outline-none"
-                        />
-                      </div>
-                      <input
-                        value={newMcpDesc}
-                        onChange={(e) => setNewMcpDesc(e.target.value)}
-                        placeholder="Description"
-                        className="w-full rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                      />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCreatingMcp(false)}
-                          className="rounded-lg px-3 py-1.5 text-[12px] text-white/60 hover:bg-white/10"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-[#a855f7] px-4 py-1.5 text-[12px] font-semibold text-white"
-                        >
-                          Save MCP
-                        </button>
-                      </div>
-                    </form>
+                      showToast={showToast}
+                    />
+                  ) : filteredItems.length === 0 ? (
+                    <div className="flex h-[52vh] flex-col items-center justify-center text-center">
+                      <p className="text-[14px] font-semibold text-white/80">Your library is empty</p>
+                      <p className="mt-1 text-[12px] text-white/40">
+                        Save items from Discover, wrap links, or import X Bookmarks.
+                      </p>
+                    </div>
+                  ) : (
+                    <MasonryGrid
+                      items={visibleItems}
+                      cardDensity={cardDensity}
+                      scrollContainerRef={scrollContainerRef}
+                      savedMediaSet={savedMediaSet}
+                      selectedIds={selectedIds}
+                      inCollectionView={false}
+                      onSelect={setSelectedItem}
+                      onToggleSelect={toggleSelectItem}
+                      onCopyHex={handleCopyHex}
+                      onContextMenu={handleCardContextMenu}
+                      onQuickSave={handleCardContextMenu}
+                      onQuickHoldAction={handleQuickHoldAction}
+                    />
                   )}
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {mcps.map((mcp) => {
-                      const promptText = mcp.builtin
-                        ? `Please configure the "designmedia" MCP server:\n${mcpInfo.configJson}`
-                        : mcp.url
-                        ? `Please add the "${mcp.name}" MCP server at URL: ${mcp.url}`
-                        : `Please add the "${mcp.name}" MCP server with command: ${mcp.command}`;
-                      return (
-                        <div
-                          key={mcp.id}
-                          className="flex flex-col justify-between rounded-[14px] border border-white/[0.08] bg-[#222225] p-4"
-                        >
-                          <div>
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <span className="text-[14px] font-semibold text-white">
-                                  {mcp.name}
-                                </span>
-                                <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-[#c084fc] uppercase">
-                                  {mcp.transport}
-                                </span>
-                              </div>
-                              {!mcp.builtin && (
-                                <button
-                                  onClick={async () => {
-                                    await fetch(`/api/mcps/${mcp.id}`, { method: 'DELETE' });
-                                    setMcps((prev) => prev.filter((m) => m.id !== mcp.id));
-                                  }}
-                                  className="rounded p-1 text-white/40 hover:bg-white/10 hover:text-red-400"
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </button>
-                              )}
-                            </div>
-                            <p className="mt-1.5 text-[12px] text-white/55">{mcp.description}</p>
-                            <div className="mt-2.5 truncate rounded-lg bg-[#141416] px-2.5 py-1.5 font-mono text-[11px] text-white/75">
-                              {mcp.url || mcp.command}
-                            </div>
-                          </div>
-
-                          <div className="mt-3 flex items-center justify-end border-t border-white/[0.06] pt-3">
-                            <button
-                              onClick={() => {
-                                navigator.clipboard.writeText(promptText);
-                                setCopiedMcpId(mcp.id);
-                                showToast(`Copied AI setup prompt for ${mcp.name}`);
-                                setTimeout(() => setCopiedMcpId(''), 2000);
-                              }}
-                              className="flex items-center gap-1.5 rounded-lg bg-white/[0.08] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-white/[0.15]"
-                            >
-                              {copiedMcpId === mcp.id ? (
-                                <Check className="size-3 text-emerald-400" />
-                              ) : (
-                                <Copy className="size-3" />
-                              )}
-                              <span>
-                                {copiedMcpId === mcp.id ? 'Prompt Copied!' : 'Copy Setup Prompt'}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
                 </div>
-              ) : activeView === 'prompts' ? (
-                /* Prompts View */
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <p className="text-[12px] text-white/55">
-                      Save your best UI, landing page, shader, and design-system prompts for 1-click reuse.
-                    </p>
-                    <button
-                      onClick={() => setCreatingPrompt((v) => !v)}
-                      className="flex items-center gap-1.5 rounded-lg bg-[#eab308] px-3 py-1.5 text-[12px] font-semibold text-[#1a1505] hover:bg-[#ca8a04]"
-                    >
-                      <Plus className="size-3.5" />
-                      <span>New Prompt</span>
-                    </button>
-                  </div>
-
-                  {creatingPrompt && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!newPromptTitle.trim() || !newPromptContent.trim()) return;
-                        const r = await fetch('/api/prompts', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                            title: newPromptTitle,
-                            category: newPromptCategory,
-                            content: newPromptContent,
-                            workspace: activeWorkspace,
-                          }),
-                        });
-                        if (r.ok) {
-                          const created = await r.json();
-                          setPrompts((prev) => [created, ...prev]);
-                          setNewPromptTitle('');
-                          setNewPromptContent('');
-                          setCreatingPrompt(false);
-                          showToast(`Saved prompt "${created.title}"`);
-                        }
-                      }}
-                      className="space-y-2.5 rounded-xl border border-white/10 bg-[#222225] p-4"
-                    >
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        <input
-                          autoFocus
-                          value={newPromptTitle}
-                          onChange={(e) => setNewPromptTitle(e.target.value)}
-                          placeholder="Prompt title (e.g. Glassmorphic Pricing)"
-                          className="rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none sm:col-span-2"
-                        />
-                        <select
-                          value={newPromptCategory}
-                          onChange={(e) => setNewPromptCategory(e.target.value)}
-                          className="rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                        >
-                          {DISCOVER_CATEGORIES.filter((c) => c !== 'All').map((c) => (
-                            <option key={c} value={c}>
-                              {c}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <textarea
-                        rows={4}
-                        value={newPromptContent}
-                        onChange={(e) => setNewPromptContent(e.target.value)}
-                        placeholder="Write or paste your design prompt..."
-                        className="w-full rounded-lg border border-white/10 bg-[#141416] px-3 py-2 text-[12px] text-white outline-none"
-                      />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCreatingPrompt(false)}
-                          className="rounded-lg px-3 py-1.5 text-[12px] text-white/60 hover:bg-white/10"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-[#eab308] px-4 py-1.5 text-[12px] font-semibold text-[#1a1505]"
-                        >
-                          Save Prompt
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {workspacePrompts.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex flex-col justify-between rounded-[14px] border border-white/[0.08] bg-[#222225] p-4"
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <div className="text-[14px] font-semibold text-white">{p.title}</div>
-                              <span className="mt-1 inline-block rounded bg-white/[0.07] px-2 py-0.5 font-mono text-[10px] text-[#facc15]">
-                                {p.category}
-                              </span>
-                            </div>
-                            <button
-                              onClick={async () => {
-                                await fetch(`/api/prompts/${p.id}`, { method: 'DELETE' });
-                                setPrompts((prev) => prev.filter((x) => x.id !== p.id));
-                              }}
-                              className="rounded p-1 text-white/40 hover:bg-white/10 hover:text-red-400"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
-                          </div>
-                          <p className="mt-2.5 line-clamp-5 text-[12px] leading-relaxed text-white/75">
-                            {p.content}
-                          </p>
-                        </div>
-
-                        <div className="mt-3 flex justify-end border-t border-white/[0.06] pt-3">
-                          <button
-                            onClick={() => {
-                              navigator.clipboard.writeText(p.content);
-                              setCopiedPromptId(p.id);
-                              showToast(`Copied "${p.title}"`);
-                              setTimeout(() => setCopiedPromptId(''), 2000);
-                            }}
-                            className="flex items-center gap-1.5 rounded-lg bg-white/[0.08] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-white/[0.15]"
-                          >
-                            {copiedPromptId === p.id ? (
-                              <Check className="size-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="size-3" />
-                            )}
-                            <span>{copiedPromptId === p.id ? 'Copied!' : 'Copy Prompt'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+              ) : activeView === 'aitools' ? (
+                <AiToolsView
+                  activeTab={aiToolsTab}
+                  onTabChange={setAiToolsTab}
+                  skills={skills}
+                  mcps={mcps}
+                  setMcps={setMcps}
+                  prompts={workspacePrompts}
+                  setPrompts={setPrompts}
+                  mcpInfo={mcpInfo}
+                  activeWorkspace={activeWorkspace}
+                  categories={DISCOVER_CATEGORIES}
+                  loadVault={loadVault}
+                  onSelectSkill={setSelectedSkill}
+                  showToast={showToast}
+                />
               ) : activeView === 'sites' ? (
                 /* Sites Collection View */
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[12px] text-white/55">
-                      Every website added here is crawled for components, landing pages, images, and videos to feed your Discover tab.
-                    </p>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {Object.values(crawlCoverage).some((c) => (c?.remainingPagesCount || c?.unvisitedPagesCount || 0) > 0) && (
-                        <button
-                          onClick={() => handleResumeCrawl(null)}
-                          disabled={resumingCrawl}
-                          className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium text-white/85 hover:bg-white/[0.12] disabled:opacity-50"
-                          title="Continue incomplete library crawls"
-                        >
-                          <RefreshCw className={`size-3.5 ${resumingCrawl ? 'animate-spin' : ''}`} />
-                          <span>{resumingCrawl ? 'Continuing...' : 'Continue Incomplete'}</span>
-                        </button>
-                      )}
-                      <button
-                        onClick={() => setCreatingSite((v) => !v)}
-                        className="flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#1d4ed8]"
-                      >
-                        <Plus className="size-3.5" />
-                        <span>Add Site</span>
-                      </button>
-                    </div>
+                  <div className="flex items-center justify-end">
+                    <button
+                      onClick={() => setCreatingSite((v) => !v)}
+                      className="flex items-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#1d4ed8]"
+                    >
+                      <Plus className="size-3.5" />
+                      <span>Add Site</span>
+                    </button>
                   </div>
 
                   {creatingSite && (
@@ -1763,10 +1931,6 @@ export default function App() {
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {sites.map((site) => {
-                      const pulledCount = siteItemCounts.get(site.id) || 0;
-                      const cov = crawlCoverage[site.id];
-                      const remaining = cov?.remainingPagesCount ?? cov?.unvisitedPagesCount ?? 0;
-                      const isIncomplete = cov && cov.status !== 'completed' && remaining > 0;
                       let domain = site.url;
                       try {
                         domain = new URL(site.url).hostname.replace(/^www\./, '');
@@ -1777,13 +1941,13 @@ export default function App() {
                         <div
                           key={site.id}
                           onClick={() => {
-                            setActiveSiteFilter(site.id);
-                            setActiveCategory('All');
-                            setActiveView('discover');
+                            if (site.url) {
+                              window.open(site.url, '_blank', 'noopener,noreferrer');
+                            }
                           }}
                           className="group flex cursor-pointer flex-col gap-1.5"
                         >
-                          {/* X / Twitter Link Card Banner */}
+                          {/* Clean Site Card Banner */}
                           <div className="relative aspect-[1.91/1] w-full overflow-hidden rounded-[14px] border border-white/[0.1] bg-[#18181b] transition-all duration-200 group-hover:border-white/25">
                             {site.ogImage ? (
                               <img
@@ -1802,57 +1966,15 @@ export default function App() {
                               </div>
                             )}
 
-                            {/* Bottom-left dark pill badge (exact X/Twitter link card style) */}
+                            {/* Bottom-left dark pill badge */}
                             <div className="pointer-events-none absolute right-2.5 bottom-2.5 left-2.5 flex items-center justify-between gap-2">
-                              <span className="truncate rounded-[6px] bg-black/75 px-2.5 py-1 text-[12px] font-medium text-white backdrop-blur-md">
+                              <span className="truncate rounded-[6px] bg-black/85 px-2.5 py-1 text-[12px] font-medium text-white">
                                 {site.name}
                               </span>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                {cov?.status && (
-                                  <span
-                                    title={`Status: ${cov.status}${remaining > 0 ? ` (${remaining} pages remaining)` : ''}${cov.lastCrawlAt ? ` • Last crawl: ${new Date(cov.lastCrawlAt).toLocaleDateString()}` : ''}`}
-                                    className={`rounded-[6px] px-1.5 py-1 font-mono text-[9px] backdrop-blur-md ${
-                                      cov.status === 'completed'
-                                        ? 'bg-emerald-500/25 text-emerald-300'
-                                        : cov.status === 'failed'
-                                        ? 'bg-red-500/25 text-red-300'
-                                        : 'bg-amber-500/25 text-amber-300'
-                                    }`}
-                                  >
-                                    {cov.status === 'completed' ? 'complete' : remaining > 0 ? `${remaining} left` : cov.status.replace(/_/g, ' ')}
-                                  </span>
-                                )}
-                                <span className="rounded-[6px] bg-black/75 px-2 py-1 font-mono text-[10px] text-white/80 opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100">
-                                  {pulledCount} items
-                                </span>
-                              </div>
                             </div>
 
-                            {/* Top-right hover actions */}
+                            {/* Top-right Delete button on hover */}
                             <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                              {isIncomplete && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleResumeCrawl(site.id);
-                                  }}
-                                  disabled={resumingCrawl}
-                                  className="rounded-lg bg-[#2563eb]/90 px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#1d4ed8]"
-                                  title={`Continue crawling ${remaining} remaining pages`}
-                                >
-                                  Continue
-                                </button>
-                              )}
-                              <a
-                                href={site.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="rounded-lg bg-black/75 p-1.5 text-white/85 hover:bg-black hover:text-white"
-                                title="Open website"
-                              >
-                                <ExternalLink className="size-3.5" />
-                              </a>
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -1864,10 +1986,6 @@ export default function App() {
                                 <Trash2 className="size-3.5" />
                               </button>
                             </div>
-                          </div>
-
-                          <div className="px-1 text-[12px] text-white/45">
-                            From {domain}
                           </div>
                         </div>
                       );
@@ -1912,7 +2030,15 @@ export default function App() {
                         }}
                         className="group relative flex cursor-pointer flex-col gap-2.5 rounded-[14px] border border-white/[0.07] bg-[#222225] p-2.5 transition-colors hover:border-white/20 hover:bg-[#27272b]"
                       >
-                        <CollectionCover colItems={colItems} />
+                        <div className="relative">
+                          <CollectionCover colItems={colItems} />
+                          {col.isSmart && (
+                            <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-purple-600/90 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white shadow">
+                              <Sparkles className="size-2.5" />
+                              SMART
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center justify-between gap-1 px-1 pb-1">
                           <div className="min-w-0 flex-1">
                             {isRenaming ? (
@@ -2058,25 +2184,20 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className={`masonry-grid ${gridColsClass}`}>
-                    {visibleItems.map((item) => (
-                      <MasonryCard
-                        key={item.id}
-                        item={item}
-                        isSaved={
-                          Boolean(item.isDiscover) &&
-                          (savedMediaSet.has(item.mediaUrl) ||
-                            (item.sourceUrl && savedMediaSet.has(`${item.sourceUrl}::${(item.title || '').toLowerCase()}`)))
-                        }
-                        onSelect={setSelectedItem}
-                        onToggleFavorite={handleToggleFavorite}
-                        onCopyHex={handleCopyHex}
-                        onContextMenu={handleCardContextMenu}
-                        onQuickSave={handleCardContextMenu}
-                        onQuickSaveLast={handleQuickSaveLast}
-                      />
-                    ))}
-                  </div>
+                  <MasonryGrid
+                    items={visibleItems}
+                    cardDensity={cardDensity}
+                    scrollContainerRef={scrollContainerRef}
+                    savedMediaSet={savedMediaSet}
+                    selectedIds={selectedIds}
+                    inCollectionView={activeView === 'collections' && Boolean(activeCollectionId)}
+                    onSelect={setSelectedItem}
+                    onToggleSelect={toggleSelectItem}
+                    onCopyHex={handleCopyHex}
+                    onContextMenu={handleCardContextMenu}
+                    onQuickSave={handleCardContextMenu}
+                    onQuickHoldAction={handleQuickHoldAction}
+                  />
                   {visibleCount < filteredItems.length && (
                     <div ref={loadMoreRef} className="h-10 w-full" />
                   )}
@@ -2098,83 +2219,12 @@ export default function App() {
       </div>
       )}
 
-      {/* Floating Bottom Control Pill (Search / • Filter F • Grid Density 2/3/4) */}
-      {showVisualControls && !selectedItem && !showSearchModal && !showFilterModal && !showSettings && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-30 flex justify-center px-4">
-          <div className="pointer-events-auto relative flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#161618]/95 p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.75)] backdrop-blur-xl">
-            <button
-              onClick={() => setShowSearchModal(true)}
-              className="flex items-center gap-2.5 rounded-full bg-white/[0.06] px-3.5 py-1.5 text-[12px] text-white/70 transition-colors hover:bg-white/[0.12] hover:text-white"
-            >
-              <Search className="size-3.5" />
-              <span>Search...</span>
-              <kbd className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-white/50">
-                /
-              </kbd>
-            </button>
-
-            <button
-              onClick={() => setShowFilterModal(true)}
-              className={`flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors ${
-                filterCategories.length +
-                  filterMediaTypes.length +
-                  filterSources.length +
-                  filterTags.length >
-                0
-                  ? 'bg-white text-[#141414]'
-                  : 'bg-white/[0.06] text-white/80 hover:bg-white/[0.12] hover:text-white'
-              }`}
-            >
-              <SlidersHorizontal className="size-3.5" />
-              <span>Filter</span>
-              <kbd className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[10px]">F</kbd>
-            </button>
-
-            <div className="relative">
-              <button
-                onClick={() => setOpenDropdown((d) => (d === 'density' ? null : 'density'))}
-                className="flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 text-[12px] font-semibold text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white"
-                title="Grid columns"
-              >
-                <LayoutGrid className="size-3.5" />
-                <span>{cardDensity}</span>
-              </button>
-
-              {openDropdown === 'density' && (
-                <div className="absolute right-0 bottom-12 flex items-center gap-1.5 rounded-2xl border border-white/[0.12] bg-[#18181b] p-1.5 shadow-2xl">
-                  {[2, 3, 4].map((cols) => (
-                    <button
-                      key={cols}
-                      onClick={() => {
-                        setCardDensity(cols);
-                        setOpenDropdown(null);
-                        fetch('/api/settings', {
-                          method: 'PUT',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ cardDensity: cols }),
-                        }).catch(() => {});
-                      }}
-                      className={`flex h-9 w-11 items-center justify-center rounded-xl border transition-colors ${
-                        cardDensity === cols
-                          ? 'border-white/50 bg-white text-[#141414]'
-                          : 'border-transparent bg-white/[0.06] text-white/60 hover:bg-white/[0.12] hover:text-white'
-                      }`}
-                      title={`${cols} columns`}
-                    >
-                      <span className="font-mono text-[12px] font-bold">{cols}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Right-Click Context Menu */}
       <ContextMenu
         menu={contextMenu}
         collections={workspaceCollections}
+        activeCollectionId={activeView === 'collections' ? activeCollectionId : ''}
+        selectedIds={selectedIds}
         onClose={() => setContextMenu(null)}
         onNewCollection={(itemToSave) => {
           setPendingSaveItem(itemToSave || null);
@@ -2185,10 +2235,15 @@ export default function App() {
         onUpload={() => setNewModalTab('media')}
         onWrapLink={() => setNewModalTab('link')}
         onSaveToCollection={handleSaveToCollection}
+        onMoveToCollection={handleMoveToCollection}
+        onRemoveFromCollection={handleRemoveFromCollection}
+        onToggleSelect={toggleSelectItem}
+        onHideItems={handleHideItems}
         onAnalyzeItem={handleReanalyze}
         onDeleteItem={handleDeleteItem}
+        onDeleteBulk={handleDeleteBulk}
         onCopyUrl={(url) => {
-          navigator.clipboard.writeText(url);
+          navigator.clipboard.writeText(url).catch(() => {});
           showToast('Copied source URL');
         }}
       />
@@ -2274,6 +2329,12 @@ export default function App() {
           items={activeView === 'discover' ? discoverItems : workspaceItems}
           selectedCategories={filterCategories}
           setSelectedCategories={setFilterCategories}
+          selectedSections={filterSections}
+          setSelectedSections={setFilterSections}
+          selectedStyles={filterStyles}
+          setSelectedStyles={setFilterStyles}
+          selectedMotions={filterMotions}
+          setSelectedMotions={setFilterMotions}
           selectedMediaTypes={filterMediaTypes}
           setSelectedMediaTypes={setFilterMediaTypes}
           selectedSources={filterSources}
@@ -2281,16 +2342,71 @@ export default function App() {
           selectedTags={filterTags}
           setSelectedTags={setFilterTags}
           filteredCount={filteredItems.length}
+          onSaveSmartCollection={handleSaveSmartCollection}
           onClose={() => setShowFilterModal(false)}
         />
       )}
 
       {showSettings && (
         <SettingsModal
+          initialTab={settingsInitialTab}
           settings={settings}
           onSave={handleSaveSettings}
-          onRefreshAi={refreshAi}
-          onClose={() => setShowSettings(false)}
+          onRefreshAi={async () => {
+            await refreshAi();
+            await loadSetupChecklist();
+          }}
+          onVaultChanged={loadVault}
+          showToast={showToast}
+          onClose={() => {
+            setShowSettings(false);
+            loadSetupChecklist();
+          }}
+        />
+      )}
+
+      {showSetupChecklist && (
+        <SetupChecklistPopover
+          checklist={setupChecklist}
+          onClose={() => setShowSetupChecklist(false)}
+          onRefresh={loadSetupChecklist}
+          onAction={(action) => {
+            if (action === 'settings:ai') {
+              setSettingsInitialTab('ai');
+              setShowSettings(true);
+            } else if (action === 'settings:mcp') {
+              setSettingsInitialTab('mcp');
+              setShowSettings(true);
+            } else if (action === 'xbookmarks:extension') {
+              setSettingsInitialTab('x');
+              setShowSettings(true);
+            } else if (action === 'xbookmarks') {
+              setXBookmarksInitialTab('review');
+              setActiveView('library');
+              setLibrarySubTab('xbookmarks');
+              setActiveCollectionId('');
+            }
+          }}
+          onToggleStepManual={async (stepId, nextDone) => {
+            const prevMap = settings?.setupChecklistDone || {};
+            const nextMap = { ...prevMap, [stepId]: nextDone };
+            setSettings((prev) => ({ ...prev, setupChecklistDone: nextMap }));
+            await fetch('/api/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ setupChecklistDone: nextMap }),
+            }).catch(() => {});
+            await loadSetupChecklist();
+          }}
+          onToggleDismissBadge={async (dismissed) => {
+            setSettings((prev) => ({ ...prev, setupChecklistDismissed: dismissed }));
+            await fetch('/api/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ setupChecklistDismissed: dismissed }),
+            }).catch(() => {});
+            await loadSetupChecklist();
+          }}
         />
       )}
 
@@ -2322,8 +2438,77 @@ export default function App() {
         </div>
       )}
 
+      {selectedIds.size > 0 && (
+        <div className="fixed bottom-4 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/[0.14] bg-[#1c1c1f]/95 px-4 py-2 text-[12px] text-white shadow-[0_16px_48px_rgba(0,0,0,0.8)]">
+          <span className="font-semibold text-[#60a5fa]">{selectedIds.size} selected</span>
+          <span className="h-3.5 w-px bg-white/15" />
+          <button
+            type="button"
+            onClick={(e) => {
+              const pool = activeView === 'discover' ? discoverItems : workspaceItems;
+              const selectedList = pool.filter((p) => selectedIds.has(p.id));
+              if (selectedList.length === 0) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              setContextMenu({
+                type: 'item',
+                item: selectedList[0],
+                items: selectedList,
+                x: Math.round(rect.left),
+                y: Math.round(rect.top - 260),
+              });
+            }}
+            className="rounded-full bg-white/[0.08] px-3 py-1 font-medium text-white hover:bg-white/[0.15]"
+          >
+            Collections / Actions
+          </button>
+          {activeView === 'collections' && activeCollectionId && (
+            <button
+              type="button"
+              onClick={() => {
+                const selectedList = workspaceItems.filter((p) => selectedIds.has(p.id));
+                handleRemoveFromCollection(selectedList, activeCollectionId);
+              }}
+              className="rounded-full bg-amber-500/20 px-3 py-1 font-medium text-amber-300 hover:bg-amber-500/30"
+            >
+              Remove
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const pool = activeView === 'discover' ? discoverItems : workspaceItems;
+              const selectedList = pool.filter((p) => selectedIds.has(p.id));
+              handleHideItems(selectedList);
+            }}
+            className="rounded-full bg-white/[0.06] px-3 py-1 font-medium text-white/80 hover:bg-white/[0.14]"
+          >
+            Hide
+          </button>
+          {activeView !== 'discover' && (
+            <button
+              type="button"
+              onClick={() => {
+                const selectedList = workspaceItems.filter((p) => selectedIds.has(p.id));
+                handleDeleteBulk(selectedList);
+              }}
+              className="rounded-full bg-red-500/20 px-3 py-1 font-medium text-red-300 hover:bg-red-500/30"
+            >
+              Delete
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={clearSelection}
+            className="ml-1 rounded-full px-2 py-1 text-white/50 hover:bg-white/10 hover:text-white"
+            title="Clear selection"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {toast && (
-        <div className="fixed right-4 bottom-4 z-[80] rounded-lg border border-white/10 bg-[#242428] px-3.5 py-2 text-[12px] font-medium text-white shadow-lg">
+        <div ref={toastRef} className="fixed right-4 bottom-4 z-[80] rounded-lg border border-white/10 bg-[#242428] px-3.5 py-2 text-[12px] font-medium text-white shadow-lg">
           {toast}
         </div>
       )}

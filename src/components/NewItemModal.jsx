@@ -1,5 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { X, Link2, Upload, Loader2, Eye, Check, AlertCircle } from 'lucide-react';
+import { animateModalIn, animateModalOut } from '../utils/motion';
 
 export default function NewItemModal({
   defaultTab = 'link',
@@ -16,6 +17,20 @@ export default function NewItemModal({
   const [previewing, setPreviewing] = useState(false);
   const [loading, setLoading] = useState(false);
   const fileRef = useRef(null);
+  const backdropRef = useRef(null);
+  const panelRef = useRef(null);
+  const closingRef = useRef(false);
+
+  useEffect(() => {
+    closingRef.current = false;
+    animateModalIn(backdropRef.current, panelRef.current);
+  }, []);
+
+  const handleRequestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    animateModalOut(backdropRef.current, panelRef.current, onClose);
+  }, [onClose]);
 
   const handleInspectUrl = async () => {
     if (!url.trim() || previewing) return;
@@ -58,13 +73,15 @@ export default function NewItemModal({
 
   return (
     <div
+      ref={backdropRef}
       role="dialog"
       aria-modal="true"
       aria-label="Add new resource"
-      onClick={onClose}
+      onClick={handleRequestClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[480px] overflow-hidden rounded-[14px] border border-white/[0.1] bg-[#1b1b1d] shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
       >

@@ -1,6 +1,8 @@
 const { app, BrowserWindow, ipcMain, shell, nativeImage } = require('electron');
 const path = require('path');
 
+app.setName('Design Media');
+
 // Keep Electron cache inside userData (packaged) or ./data/electron-cache (dev)
 const defaultDataDir = app.isPackaged
   ? path.join(app.getPath('appData'), 'DesignMedia')
@@ -10,10 +12,8 @@ if (!process.env.DESIGNMEDIA_DATA_DIR) {
 }
 app.setPath('userData', path.join(process.env.DESIGNMEDIA_DATA_DIR, 'electron-cache'));
 
-// Reduce Electron/Chromium background RAM & CPU overhead
+// Keep window rendering active when partially occluded on Windows
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
-app.commandLine.appendSwitch('disable-background-timer-throttling');
-app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
 let mainWindow = null;
 
@@ -32,7 +32,7 @@ function createWindow() {
     minHeight: 620,
     frame: false,
     backgroundColor: '#141414',
-    title: 'DesignMedia',
+    title: 'Design Media',
     icon: appIcon,
     show: false,
     webPreferences: {
@@ -52,11 +52,12 @@ function createWindow() {
   });
 
   const PORT = process.env.PORT || 3847;
+  const VITE_PORT = process.env.VITE_PORT || 5173;
   const appOrigins = new Set([
     `http://127.0.0.1:${PORT}`,
     `http://localhost:${PORT}`,
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
+    `http://localhost:${VITE_PORT}`,
+    `http://127.0.0.1:${VITE_PORT}`,
   ]);
 
   // Open external links in the user's default browser; deny all unsafe schemes
@@ -88,8 +89,15 @@ function createWindow() {
     }
   });
 
-  const isDev = process.env.KURO_DEV === '1' || process.argv.includes('--dev');
-  const targetUrl = isDev ? 'http://localhost:5173' : `http://127.0.0.1:${PORT}`;
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[Electron] Renderer gone:', details.reason);
+    if (details.reason !== 'clean-exit' && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.reload();
+    }
+  });
+
+  const isDev = process.env.DESIGNMEDIA_DEV === '1' || process.argv.includes('--dev');
+  const targetUrl = isDev ? `http://localhost:${VITE_PORT}` : `http://127.0.0.1:${PORT}`;
   const loadApp = (retries = 0) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.loadURL(targetUrl).catch(() => {
@@ -108,6 +116,12 @@ app.whenReady().then(() => {
   // Expose low-RAM offscreen Chromium scraper for JS/SPA sites (e.g. affectui.com)
   const { scrapeSiteWithBrowser } = require('./browserScraper');
   global.designmediaBrowserScrape = scrapeSiteWithBrowser;
+
+  // Expose embedded X Bookmarks login & sync bridge + Explorer/Browser helpers
+  const xBookmarksSync = require('./xBookmarksSync');
+  global.designmediaXBookmarks = xBookmarksSync;
+  global.designmediaOpenPath = (targetPath) => shell.openPath(targetPath);
+  global.designmediaOpenExternal = (targetUrl) => shell.openExternal(targetUrl);
 
   // Start local backend in the exact same Node process (lowest RAM/CPU)
   backendHandle = require('../server/index.js');

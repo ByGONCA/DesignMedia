@@ -1,9 +1,10 @@
 const fs = require('fs');
 const path = require('path');
-const { DATA_DIR, atomicWriteJsonSync } = require('../store');
+const { DATA_DIR, atomicWriteJson } = require('../store');
 
 const HEALTH_PATH = path.join(DATA_DIR, 'source-health.json');
 let healthCache = null;
+let healthWriteTimer = null;
 
 function loadAllHealth() {
   if (healthCache) return healthCache;
@@ -20,11 +21,14 @@ function loadAllHealth() {
 }
 
 function saveHealthStore() {
-  try {
-    atomicWriteJsonSync(HEALTH_PATH, healthCache);
-  } catch {
-    // ignore
-  }
+  if (healthWriteTimer) clearTimeout(healthWriteTimer);
+  healthWriteTimer = setTimeout(() => {
+    healthWriteTimer = null;
+    if (healthCache) {
+      atomicWriteJson(HEALTH_PATH, healthCache, { pretty: false }).catch(() => {});
+    }
+  }, 1500);
+  healthWriteTimer.unref?.();
 }
 
 function recordSourceAttempt(site, { extractedCount = 0, elapsedMs = 0, coverageStatus = 'completed', error = null } = {}) {

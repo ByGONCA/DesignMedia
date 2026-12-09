@@ -175,7 +175,7 @@ Usage:
   }
 
   if (cmd === 'mcp') {
-    const mcpPath = path.join(ROOT_DIR, 'mcp', 'kuro-mcp.js');
+    const mcpPath = path.join(ROOT_DIR, 'mcp', 'designmedia-mcp.js');
     console.log(
       JSON.stringify(
         {

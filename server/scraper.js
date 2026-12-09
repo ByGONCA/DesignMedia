@@ -82,10 +82,15 @@ function isValidMediaBuffer(buffer, ext) {
     return buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP';
   }
   if (ext === '.svg') {
-    const content = buffer.toString('utf8').toLowerCase();
+    const content = buffer.toString('utf8').trim().toLowerCase();
     if (!content.includes('<svg')) return false;
+    if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(content) || /<body\b|<head\b/i.test(content)) return false;
     if (/<script\b|<foreignobject\b|javascript:|on[a-z]{2,}\s*=/i.test(content)) return false;
     return true;
+  }
+  if (ext === '.avif') {
+    const box = buffer.slice(4, 12).toString('ascii');
+    return box === 'ftypavif' || box === 'ftypavis';
   }
   if (ext === '.mp4' || ext === '.mov') {
     return buffer.slice(4, 8).toString('ascii') === 'ftyp';
@@ -411,12 +416,14 @@ async function scrapeGenericUrl(urlStr, platform, { downloadMedia = true } = {})
     }
   })();
 
+  const finalMediaUrl = downloadMedia ? (downloaded?.mediaUrl || '') : (imageUrl || '');
+
   return {
     title: title || domain,
     description: description || `Wrapped reference from ${siteName || domain}`,
-    mediaUrl: downloaded?.mediaUrl || imageUrl || '',
+    mediaUrl: finalMediaUrl,
     localFile: downloaded?.filename || '',
-    mediaType: downloaded?.mediaType || (imageUrl ? 'image' : 'social'),
+    mediaType: downloaded?.mediaType || (finalMediaUrl ? 'image' : 'social'),
     themeColor,
     social: {
       platform,

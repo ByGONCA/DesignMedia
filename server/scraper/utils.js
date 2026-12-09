@@ -123,12 +123,21 @@ class DomainLimiter {
     if (state.active >= this.maxConcurrentPerHost) {
       await new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new Error('Aborted'));
-        const onAbort = () => reject(new Error('Aborted'));
+        const entry = {
+          aborted: false,
+          wake: () => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          },
+        };
+        const onAbort = () => {
+          entry.aborted = true;
+          const idx = state.queue.indexOf(entry);
+          if (idx !== -1) state.queue.splice(idx, 1);
+          reject(new Error('Aborted'));
+        };
         signal?.addEventListener('abort', onAbort, { once: true });
-        state.queue.push(() => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve();
-        });
+        state.queue.push(entry);
       });
     }
 
@@ -142,8 +151,13 @@ class DomainLimiter {
       return await fn();
     } finally {
       state.active -= 1;
-      const next = state.queue.shift();
-      if (next) next();
+      while (state.queue.length > 0) {
+        const next = state.queue.shift();
+        if (next && !next.aborted) {
+          next.wake();
+          break;
+        }
+      }
     }
   }
 }
@@ -196,16 +210,41 @@ function pinnedHttpRequest(urlObj, check, { method = 'GET', headers = {}, timeou
         new Promise((resBody, rejBody) => {
           const chunks = [];
           let totalBytes = 0;
+          let bodyDone = false;
+          const finishBody = (err, buf) => {
+            if (bodyDone) return;
+            bodyDone = true;
+            clearTimeout(bodyTimer);
+            signal?.removeEventListener('abort', onBodyAbort);
+            if (err) rejBody(err);
+            else resBody(buf);
+          };
+          const bodyTimer = setTimeout(() => {
+            const err = new Error('Response body timeout');
+            res.destroy(err);
+            finishBody(err);
+          }, timeoutMs);
+          const onBodyAbort = () => {
+            const err = new Error('Request aborted');
+            res.destroy(err);
+            finishBody(err);
+          };
+          if (signal?.aborted) {
+            onBodyAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onBodyAbort, { once: true });
           res.on('data', (c) => {
             totalBytes += c.length;
             if (totalBytes > maxBytes) {
-              res.destroy();
-              return rejBody(new Error(`Response exceeded maxBytes (${maxBytes})`));
+              const err = new Error(`Response exceeded maxBytes (${maxBytes})`);
+              res.destroy(err);
+              return finishBody(err);
             }
             chunks.push(c);
           });
-          res.on('end', () => resBody(Buffer.concat(chunks)));
-          res.on('error', rejBody);
+          res.on('end', () => finishBody(null, Buffer.concat(chunks)));
+          res.on('error', (err) => finishBody(err));
         });
 
       let bodyPromise = null;
@@ -402,7 +441,10 @@ function normalizeUrl(rawUrl, { stripAllQuery = false } = {}) {
         }
       }
     }
-    return u.toString().replace(/\/$/, '');
+    if (u.pathname.length > 1 && u.pathname.endsWith('/')) {
+      u.pathname = u.pathname.replace(/\/+$/, '');
+    }
+    return u.toString();
   } catch {
     return rawUrl.trim();
   }
@@ -416,7 +458,11 @@ function resolveUrl(src, baseUrl) {
   }
   if (trimmed.startsWith('data:')) return trimmed;
   try {
-    return new URL(trimmed, baseUrl).toString();
+    let resolved = new URL(trimmed, baseUrl).toString();
+    // Unwrap nested proxy paths like https://21st.dev/community/components/s/format=webp/https://cdn.21st.dev/...
+    const nested = resolved.match(/\/(?:community\/components\/s|cdn-cgi\/image)\/[^/]*\/(https?:\/\/.+)$/i);
+    if (nested?.[1]) resolved = nested[1];
+    return resolved;
   } catch {
     return '';
   }
@@ -492,9 +538,15 @@ class ResourceDeduplicator {
         const existing = this.byCanonicalKey.get(canonical);
         if (existing) {
           if (getMediaQualityScore(item.mediaUrl) > getMediaQualityScore(existing.mediaUrl)) {
-            recordAlternateSource(existing, { ...existing });
+            const prevSnapshot = {
+              sourceUrl: existing.sourceUrl,
+              mediaUrl: existing.mediaUrl,
+              siteName: existing.siteName,
+              sourceLibrary: existing.sourceLibrary,
+            };
             existing.mediaUrl = item.mediaUrl;
             if (item.dimensions) existing.dimensions = item.dimensions;
+            recordAlternateSource(existing, prevSnapshot);
           } else {
             recordAlternateSource(existing, item);
           }
@@ -575,6 +627,127 @@ function loadCrawlProgress() {
   return {};
 }
 
+const GH_IGNORE_HOST_RE =
+  /(?:^|\.)(github\.com|githubusercontent\.com|githubassets\.com|shields\.io|badgen\.net|codecov\.io|coveralls\.io|travis-ci\.org|circleci\.com|npmjs\.com|yarnpkg\.com|pypi\.org|crates\.io|twitter\.com|x\.com|discord\.gg|discord\.com|youtube\.com|youtu\.be|opencollective\.com|buymeacoffee\.com|ko-fi\.com|patreon\.com|linkedin\.com|t\.me|slack\.com)$/i;
+
+/**
+ * Given a GitHub repository URL (e.g. https://github.com/owner/repo),
+ * resolves its official live website / docs URL from the repo description (`homepage`)
+ * or README.md. Falls back to the original GitHub URL if no live site exists.
+ */
+async function resolveGitHubHomepage(rawUrl, signal) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { resolvedUrl: rawUrl, isGitHub: false };
+  }
+  const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+  if (host !== 'github.com') {
+    return { resolvedUrl: rawUrl, isGitHub: false };
+  }
+
+  const segs = parsed.pathname.split('/').filter(Boolean);
+  if (segs.length < 2) {
+    return { resolvedUrl: rawUrl, isGitHub: true };
+  }
+  const owner = segs[0];
+  const repo = segs[1].replace(/\.git$/i, '');
+
+  const isCandidateWebsite = async (candidate) => {
+    try {
+      const u = new URL(candidate);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      const h = u.hostname.replace(/^www\./, '').toLowerCase();
+      if (GH_IGNORE_HOST_RE.test(h)) return false;
+      if (/\.(png|jpe?g|gif|svg|webp|mp4|webm|pdf|zip)$/i.test(u.pathname)) return false;
+      const check = await validatePublicUrl(u.toString());
+      return check.valid;
+    } catch {
+      return false;
+    }
+  };
+
+  let description = '';
+  let repoName = repo;
+
+  try {
+    const apiRes = await fetchJson(`https://api.github.com/repos/${owner}/${repo}`, {
+      signal,
+      timeoutMs: 7000,
+    });
+    if (apiRes && typeof apiRes === 'object') {
+      description = String(apiRes.description || '').trim();
+      repoName = String(apiRes.name || repo);
+      if (apiRes.homepage && typeof apiRes.homepage === 'string') {
+        let hp = apiRes.homepage.trim();
+        if (hp && !/^https?:\/\//i.test(hp)) hp = `https://${hp}`;
+        if (await isCandidateWebsite(hp)) {
+          return { resolvedUrl: hp, isGitHub: true, resolvedFrom: 'github-homepage', repoName, description };
+        }
+      }
+      // Also check URLs embedded directly in repo description
+      const descUrls = description.match(/https?:\/\/[^\s)>"']+/gi) || [];
+      for (const du of descUrls) {
+        if (await isCandidateWebsite(du)) {
+          return { resolvedUrl: du, isGitHub: true, resolvedFrom: 'github-description', repoName, description };
+        }
+      }
+    }
+  } catch {
+    // fallback to README below
+  }
+
+  // Fallback: inspect README.md for official website / docs / demo links
+  try {
+    const { html: readme } = await fetchHtml(`https://raw.githubusercontent.com/${owner}/${repo}/HEAD/README.md`, {
+      signal,
+      timeoutMs: 7000,
+    });
+    if (readme) {
+      const head = readme.slice(0, 7000);
+      const candidates = [];
+      const mdLinkRe = /\[([^\]]{1,60})\]\((https?:\/\/[^\s)]+)\)/gi;
+      let m;
+      while ((m = mdLinkRe.exec(head)) !== null) {
+        const label = m[1].toLowerCase();
+        const url = m[2];
+        let score = 0;
+        if (/\b(website|homepage|docs|documentation|demo|live|preview|visit|site|app)\b/.test(label)) score += 10;
+        if (url.toLowerCase().includes(repo.toLowerCase().replace(/[-_]/g, ''))) score += 6;
+        if (url.toLowerCase().includes(repo.toLowerCase())) score += 5;
+        candidates.push({ url, score });
+      }
+      const hrefRe = /href=["'](https?:\/\/[^"']+)["']/gi;
+      while ((m = hrefRe.exec(head)) !== null) {
+        const url = m[1];
+        const score = url.toLowerCase().includes(repo.toLowerCase()) ? 5 : 1;
+        candidates.push({ url, score });
+      }
+      const bareRe = /https?:\/\/[^\s)>"'`]+/gi;
+      while ((m = bareRe.exec(head)) !== null) {
+        const url = m[0];
+        const score = url.toLowerCase().includes(repo.toLowerCase()) ? 4 : 0;
+        candidates.push({ url, score });
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      const seen = new Set();
+      for (const c of candidates) {
+        const clean = c.url.replace(/[.,;:!?]+$/, '');
+        if (seen.has(clean)) continue;
+        seen.add(clean);
+        if (await isCandidateWebsite(clean)) {
+          return { resolvedUrl: clean, isGitHub: true, resolvedFrom: 'github-readme', repoName, description };
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return { resolvedUrl: rawUrl, isGitHub: true, resolvedFrom: 'github-fallback', repoName, description };
+}
+
 module.exports = {
   USER_AGENT,
   isPrivateOrReservedIp,
@@ -592,4 +765,5 @@ module.exports = {
   ResourceDeduplicator,
   saveCrawlProgress,
   loadCrawlProgress,
+  resolveGitHubHomepage,
 };

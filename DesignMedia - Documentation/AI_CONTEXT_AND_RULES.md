@@ -50,4 +50,4 @@
 When extending this project, leverage:
 - **Frontend/UI design**: `frontend-design` / `ui-ux-pro-max` / `vercel-react-best-practices`
 - **Electron / Browser QA**: `webapp-testing` or `orca-computer-use`
-- **MCP**: Edit `mcp/kuro-mcp.js` (and `GET /api/mcp/info` in `server/index.js`) to add new MCP tools.
+- **MCP**: Edit `mcp/designmedia-mcp.js` (and `GET /api/mcp/info` in `server/index.js`) to add new MCP tools.

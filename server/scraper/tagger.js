@@ -22,29 +22,35 @@ const CONTROLLED_TAG_RULES = [
 ];
 
 function extractControlledTags(item) {
-  const existing = Array.isArray(item?.tags) ? item.tags : [];
-  const tags = new Set(existing.map((t) => String(t).toLowerCase().trim()).filter(Boolean));
-
+  const controlled = new Set();
   const text = `${item?.title || ''} ${item?.description || ''} ${item?.category || ''} ${item?.subcategory || ''}`.toLowerCase();
 
   for (const [tag, re] of CONTROLLED_TAG_RULES) {
-    if (re.test(text)) tags.add(tag);
+    if (re.test(text)) controlled.add(tag);
   }
 
   if (item?.mediaType === 'video') {
-    tags.add('video');
-    tags.add('animated');
+    controlled.add('video');
+    controlled.add('animated');
   }
   const url = String(item?.mediaUrl || '').toLowerCase();
   if (/\.svg(\?.*)?$/.test(url) || url.startsWith('data:image/svg+xml')) {
-    tags.add('svg');
+    controlled.add('svg');
   }
   if (/\.gif(\?.*)?$/.test(url)) {
-    tags.add('gif');
-    tags.add('animated');
+    controlled.add('gif');
+    controlled.add('animated');
   }
 
-  return Array.from(tags).slice(0, 12);
+  // Prioritize controlled tags first so noisy upstream tags never crowd them out
+  const existing = Array.isArray(item?.tags) ? item.tags : [];
+  const merged = new Set(controlled);
+  for (const t of existing) {
+    const cleaned = String(t).toLowerCase().trim();
+    if (cleaned) merged.add(cleaned);
+  }
+
+  return Array.from(merged).slice(0, 12);
 }
 
 module.exports = {

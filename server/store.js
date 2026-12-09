@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const { ensureItemProperties } = require('./schema');
 
 const DATA_DIR = process.env.DESIGNMEDIA_DATA_DIR
   ? path.resolve(process.env.DESIGNMEDIA_DATA_DIR)
@@ -44,23 +45,40 @@ function atomicWriteJson(filePath, data, { pretty = true } = {}) {
     .catch(() => {})
     .then(async () => {
       const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      await fs.promises.mkdir(dir, { recursive: true });
       const tmpPath = makeTmpPath(filePath);
       const payload = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
       try {
         await fs.promises.writeFile(tmpPath, payload, 'utf8');
         await fs.promises.rename(tmpPath, filePath);
       } catch (err) {
-        try {
-          if (fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath);
-        } catch {
-          // ignore
-        }
+        await fs.promises.unlink(tmpPath).catch(() => {});
         throw err;
       }
     });
   pendingWrites.set(filePath, next);
   return next;
+}
+
+function getDefaultXBookmarksState() {
+  return {
+    inbox: [],
+    recentAutoImported: [],
+    processedIds: [],
+    lastSyncAt: null,
+    lastSyncSource: null,
+    lastSyncStats: null,
+    settings: {
+      autoImportHighConfidence: true,
+      highConfidenceThreshold: 75,
+      reviewThreshold: 40,
+      defaultCollectionId: '',
+      importMedia: true,
+      importSites: true,
+      importPrompts: true,
+      useVisionAi: true,
+    },
+  };
 }
 
 function getDefaultData() {
@@ -112,7 +130,6 @@ function getDefaultData() {
       { id: 'site-iconoir', name: 'Iconoir', url: 'https://iconoir.com', description: 'Open-source SVG icon collection', category: 'Illustration' },
       { id: 'site-hugeicons', name: 'Hugeicons', url: 'https://hugeicons.com', description: 'Modern UI icon library', category: 'Illustration' },
       { id: 'site-heroicons', name: 'Heroicons', url: 'https://heroicons.com', description: 'Hand-crafted SVG icons by Tailwind', category: 'Illustration' },
-      { id: 'site-designbookmark', name: 'Design Bookmark', url: 'https://designbookmark.com/m', description: 'Curated design bookmarks', category: 'Landing page' },
       { id: 'site-slidshift', name: 'Slidshift', url: 'https://slidshift.com', description: 'Slide & motion design inspiration', category: 'Launch video' },
       { id: 'site-shotreel', name: 'Shotreel', url: 'https://shotreel.app', description: 'Launch videos & product reels', category: 'Launch video' },
       { id: 'site-djectstudio', name: 'Dject Studio', url: 'https://djectstudio.com', description: 'Design studio & visual direction', category: 'Branding' },
@@ -216,7 +233,7 @@ function getDefaultData() {
         id: 'mcp-designmedia',
         name: 'DesignMedia Local MCP',
         transport: 'stdio',
-        command: 'node mcp/kuro-mcp.js',
+        command: 'node mcp/designmedia-mcp.js',
         description: 'Search your local vault, collections, wrap links, and add design notes.',
         builtin: true,
       },
@@ -295,6 +312,7 @@ function getDefaultData() {
         createdAt: new Date().toISOString(),
       },
     ],
+    xBookmarks: getDefaultXBookmarksState(),
     projects: [],
     items: [
       {
@@ -326,46 +344,94 @@ function readDb() {
   ensureDirs();
   if (!fs.existsSync(DB_PATH)) {
     dbCache = getDefaultData();
+    if (Array.isArray(dbCache.items)) {
+      for (const it of dbCache.items) {
+        if (!it.properties || Object.keys(it.properties).length === 0) {
+          ensureItemProperties(it);
+        }
+      }
+    }
     atomicWriteJsonSync(DB_PATH, dbCache);
     return dbCache;
   }
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf8');
     dbCache = JSON.parse(raw);
+    let migrated = false;
+    if (!dbCache.settings || typeof dbCache.settings !== 'object') {
+      dbCache.settings = getDefaultData().settings;
+      migrated = true;
+    }
+    if (!Array.isArray(dbCache.collections)) {
+      dbCache.collections = getDefaultData().collections;
+      migrated = true;
+    }
+    if (!Array.isArray(dbCache.items)) {
+      dbCache.items = [];
+      migrated = true;
+    }
     if (!Array.isArray(dbCache.sites)) {
       dbCache.sites = getDefaultData().sites;
-      writeDb(dbCache);
+      migrated = true;
     } else {
       const defaults = getDefaultData().sites;
       const existingIds = new Set(dbCache.sites.map((s) => s.id));
-      let added = false;
       for (const s of defaults) {
         if (!existingIds.has(s.id)) {
           dbCache.sites.push(s);
-          added = true;
+          migrated = true;
         }
       }
-      if (added) writeDb(dbCache);
     }
     if (!Array.isArray(dbCache.mcps)) {
       dbCache.mcps = getDefaultData().mcps;
-      writeDb(dbCache);
+      migrated = true;
     } else {
       const defMcps = getDefaultData().mcps;
       const existingMcpIds = new Set(dbCache.mcps.map((m) => m.id));
-      let addedMcp = false;
       for (const m of defMcps) {
         if (!existingMcpIds.has(m.id)) {
           dbCache.mcps.push(m);
-          addedMcp = true;
+          migrated = true;
         }
       }
-      if (addedMcp) writeDb(dbCache);
     }
     if (!Array.isArray(dbCache.prompts)) {
       dbCache.prompts = getDefaultData().prompts;
-      writeDb(dbCache);
+      migrated = true;
     }
+    if (!dbCache.xBookmarks || typeof dbCache.xBookmarks !== 'object') {
+      dbCache.xBookmarks = getDefaultXBookmarksState();
+      migrated = true;
+    } else {
+      const defXb = getDefaultXBookmarksState();
+      if (!Array.isArray(dbCache.xBookmarks.inbox)) {
+        dbCache.xBookmarks.inbox = [];
+        migrated = true;
+      }
+      if (!Array.isArray(dbCache.xBookmarks.recentAutoImported)) {
+        dbCache.xBookmarks.recentAutoImported = [];
+        migrated = true;
+      }
+      if (!Array.isArray(dbCache.xBookmarks.processedIds)) {
+        dbCache.xBookmarks.processedIds = [];
+        migrated = true;
+      }
+      dbCache.xBookmarks.settings = { ...defXb.settings, ...(dbCache.xBookmarks.settings || {}) };
+    }
+    if (!Array.isArray(dbCache.projects)) {
+      dbCache.projects = [];
+      migrated = true;
+    }
+    if (Array.isArray(dbCache.items)) {
+      for (const it of dbCache.items) {
+        if (!it.properties || Object.keys(it.properties).length === 0) {
+          ensureItemProperties(it);
+          migrated = true;
+        }
+      }
+    }
+    if (migrated) writeDb(dbCache);
     return dbCache;
   } catch (err) {
     console.error('Failed to read vault.json, backing up corrupt file before recovery:', err);
@@ -379,6 +445,13 @@ function readDb() {
       console.error('Failed to back up corrupt vault.json:', bakErr);
     }
     dbCache = getDefaultData();
+    if (Array.isArray(dbCache.items)) {
+      for (const it of dbCache.items) {
+        if (!it.properties || Object.keys(it.properties).length === 0) {
+          ensureItemProperties(it);
+        }
+      }
+    }
     atomicWriteJsonSync(DB_PATH, dbCache);
     return dbCache;
   }

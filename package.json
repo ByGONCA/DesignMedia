@@ -1,5 +1,6 @@
 {
   "name": "designmedia",
+  "productName": "Design Media",
   "version": "1.0.0",
   "description": "",
   "main": "electron/main.js",
@@ -8,7 +9,7 @@
     "dm": "./bin/designmedia.js"
   },
   "scripts": {
-    "app": "concurrently -n UI,APP -c magenta,blue \"vite\" \"electron . --dev\"",
+    "app": "node scripts/launch-app.js",
     "app:prod": "npm run build && electron .",
     "start": "npm run build && node server/index.js",
     "dev": "concurrently -n API,UI -c blue,magenta \"node server/index.js\" \"vite\"",
@@ -24,6 +25,7 @@
     "cheerio": "^1.2.0",
     "cors": "^2.8.6",
     "express": "^5.3.0",
+    "gsap": "^3.15.1",
     "lucide-react": "^1.89.0",
     "multer": "^2.5.0",
     "react": "^19.3.1",

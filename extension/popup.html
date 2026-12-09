@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>DesignMedia</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="dm-pop">
+      <div class="dm-pop-header">
+        <div class="dm-pop-title">
+          <img src="icons/icon.png" alt="" class="dm-pop-logo" />
+          <div>
+            <h1>DesignMedia</h1>
+            <p class="dm-pop-sub">Local X Bookmarks Bridge</p>
+          </div>
+        </div>
+        <span id="status-pill" class="dm-pill dm-pill-checking">Checking...</span>
+      </div>
+
+      <div id="offline-card" class="dm-card dm-hidden">
+        <div class="dm-card-title">DesignMedia app is offline</div>
+        <div class="dm-card-desc">
+          Start DesignMedia on your PC (<code>127.0.0.1:3847</code>) to save X posts and sync bookmarks locally.
+        </div>
+      </div>
+
+      <div id="connected-panel" class="dm-stack dm-hidden">
+        <div class="dm-stats">
+          <div class="dm-stat">
+            <div class="dm-stat-val" id="stat-review">0</div>
+            <div class="dm-stat-label">Needs Review</div>
+          </div>
+          <div class="dm-stat">
+            <div class="dm-stat-val" id="stat-filtered">0</div>
+            <div class="dm-stat-label">Filtered Noise</div>
+          </div>
+          <div class="dm-stat">
+            <div class="dm-stat-val" id="stat-processed">0</div>
+            <div class="dm-stat-label">Synced Total</div>
+          </div>
+        </div>
+
+        <div class="dm-field">
+          <label for="collection-select">Default collection for 1-click saves</label>
+          <select id="collection-select">
+            <option value="">My Library (Unsorted)</option>
+          </select>
+        </div>
+
+        <div class="dm-field">
+          <label for="sync-limit">Bookmarks to scan per sync</label>
+          <select id="sync-limit">
+            <option value="30">Latest 30 bookmarks</option>
+            <option value="60" selected>Latest 60 bookmarks</option>
+            <option value="120">Latest 120 bookmarks</option>
+          </select>
+        </div>
+
+        <button id="sync-btn" class="dm-btn-primary">Sync X Bookmarks</button>
+        <div class="dm-row">
+          <button id="save-page-btn" class="dm-btn-secondary">Save Page</button>
+          <button id="save-site-btn" class="dm-btn-secondary">Add to Sites</button>
+        </div>
+        <button id="open-app-btn" class="dm-btn-secondary">Open DesignMedia Vault</button>
+        <div id="feedback-msg" class="dm-feedback"></div>
+      </div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

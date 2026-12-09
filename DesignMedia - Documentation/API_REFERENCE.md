@@ -67,7 +67,7 @@ Deletes the item from `vault.json` and removes its local file in `data/uploads/`
 ### `POST /api/items/:id/analyze`
 Re-runs Ollama (vision/text) or local heuristic analysis on an existing item.
 
-### `GET /api/kuro_search?q=<query>`
+### `GET /api/designmedia_search?q=<query>`
 Lightweight agent-friendly search across `title`, `description`, `category`, `tags`, and `palette`.
 
 ---
@@ -101,4 +101,4 @@ Spawns `ollama serve` detached in the background.
 Pulls a model via Ollama (`{ "model": "qwen2.5vl:3b" }`) and sets it as the active `aiModel`.
 
 ### `GET /api/mcp/info`
-Returns the `mcp/kuro-mcp.js` path, available MCP tool names, and ready-to-paste `mcpServers` JSON config.
+Returns the `mcp/designmedia-mcp.js` path, available MCP tool names, and ready-to-paste `mcpServers` JSON config.

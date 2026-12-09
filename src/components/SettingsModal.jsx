@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
   Cpu,
@@ -22,10 +22,37 @@ import {
   Wrench,
   Plus,
   Trash2,
+  Inbox,
 } from 'lucide-react';
 
-export default function SettingsModal({ settings, onSave, onRefreshAi, onClose }) {
-  const [tab, setTab] = useState('ai'); // ai | mcp | discover | storage
+import AiProvidersSection from './AiProvidersSection';
+import XBookmarksSettingsSection from './XBookmarksSettingsSection';
+import { animateModalIn, animateModalOut } from '../utils/motion';
+
+export default function SettingsModal({
+  initialTab = 'ai',
+  settings,
+  onSave,
+  onRefreshAi,
+  onVaultChanged,
+  showToast,
+  onClose,
+}) {
+  const backdropRef = useRef(null);
+  const panelRef = useRef(null);
+  const closingRef = useRef(false);
+
+  useEffect(() => {
+    closingRef.current = false;
+    animateModalIn(backdropRef.current, panelRef.current);
+  }, []);
+
+  const handleRequestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    animateModalOut(backdropRef.current, panelRef.current, onClose);
+  }, [onClose]);
+  const [tab, setTab] = useState(initialTab || 'ai'); // ai | mcp | discover | storage
   const [ollamaInfo, setOllamaInfo] = useState({
     installed: false,
     running: false,
@@ -45,7 +72,6 @@ export default function SettingsModal({ settings, onSave, onRefreshAi, onClose }
   const [copiedJson, setCopiedJson] = useState(false);
   const [apiTestResult, setApiTestResult] = useState(null);
   const [testingApi, setTestingApi] = useState(false);
-  const [enableDribbble, setEnableDribbble] = useState(settings?.enableDribbble !== false);
   const [enableGodly, setEnableGodly] = useState(settings?.enableGodly !== false);
   const [enableUiLibraries, setEnableUiLibraries] = useState(
     settings?.enableUiLibraries !== false
@@ -194,7 +220,6 @@ export default function SettingsModal({ settings, onSave, onRefreshAi, onClose }
         aiModel,
         autoAnalyze,
         theme,
-        enableDribbble,
         enableGodly,
         enableUiLibraries,
         freeApiUrl: freeApiUrl.trim(),
@@ -208,7 +233,7 @@ export default function SettingsModal({ settings, onSave, onRefreshAi, onClose }
   };
 
   const buildAiSetupPrompt = () => {
-    const mcpPath = mcpInfo.mcpPath || './mcp/kuro-mcp.js';
+    const mcpPath = mcpInfo.mcpPath || './mcp/designmedia-mcp.js';
     return `Please install and configure the "designmedia" MCP server in my MCP configuration file so you can access my local DesignMedia visual library.
 
 Use these exact settings:
@@ -223,7 +248,8 @@ Once added, verify the connection by listing my DesignMedia collections.`;
   };
 
   const navTabs = [
-    { id: 'ai', label: 'Local AI & Theme', desc: 'Ollama & appearance', icon: Cpu },
+    { id: 'ai', label: 'AI & Theme', desc: 'OAuth, Cloud & Local AI', icon: Cpu },
+    { id: 'x', label: 'X & Extension', desc: 'X sync & browser extension', icon: Inbox },
     { id: 'mcp', label: 'MCP Server', desc: 'Connect AI tools', icon: Terminal },
     { id: 'skills', label: 'Skills & CLI', desc: 'Install skills & dm CLI', icon: Wrench },
     { id: 'discover', label: 'Discover & APIs', desc: 'Feeds & freeapi.so', icon: Globe },
@@ -232,10 +258,12 @@ Once added, verify the connection by listing my DesignMedia collections.`;
 
   return (
     <div
-      onClick={onClose}
+      ref={backdropRef}
+      onClick={handleRequestClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         className="flex h-[660px] max-h-[90vh] w-full max-w-[920px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[#1a1a1d] shadow-[0_32px_100px_rgba(0,0,0,0.85)]"
       >
@@ -296,9 +324,11 @@ Once added, verify the connection by listing my DesignMedia collections.`;
               </div>
             )}
 
-            {/* TAB 1: LOCAL AI & THEME */}
+            {/* TAB 1: AI PROVIDERS & THEME */}
             {tab === 'ai' && (
               <>
+                <AiProvidersSection onRefreshAi={onRefreshAi} />
+
                 {/* Ollama Card */}
                 <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
                   <div className="flex items-start justify-between gap-4">
@@ -438,6 +468,11 @@ Once added, verify the connection by listing my DesignMedia collections.`;
                   </div>
                 </div>
               </>
+            )}
+
+            {/* TAB: X & EXTENSION */}
+            {tab === 'x' && (
+              <XBookmarksSettingsSection onChanged={onVaultChanged} showToast={showToast} />
             )}
 
             {/* TAB 2: MCP SERVER */}
@@ -795,19 +830,7 @@ Once added, verify the connection by listing my DesignMedia collections.`;
                     Choose which design platforms appear automatically in your Discover feed.
                   </p>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/[0.07] bg-[#1b1b1e] px-4 py-3">
-                      <div>
-                        <div className="text-[13px] font-semibold text-white">Dribbble Shots</div>
-                        <div className="text-[11px] text-white/45">UI, Mobile, Branding</div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={enableDribbble}
-                        onChange={(e) => setEnableDribbble(e.target.checked)}
-                        className="size-4 accent-[#2563eb]"
-                      />
-                    </label>
-                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/[0.07] bg-[#1b1b1e] px-4 py-3">
+                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/[0.07] bg-[#1b1b1e] px-4 py-3 sm:col-span-2">
                       <div>
                         <div className="text-[13px] font-semibold text-white">Godly Websites</div>
                         <div className="text-[11px] text-white/45">Landing pages & Motion</div>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue, useRef, useCallback } from 'react';
 import {
   Search,
   Image as ImageIcon,
@@ -13,6 +13,7 @@ import {
   Film,
   ArrowUpRight,
 } from 'lucide-react';
+import { animateModalIn, animateModalOut } from '../utils/motion';
 
 export default function CommandSearchModal({
   items = [],
@@ -28,43 +29,78 @@ export default function CommandSearchModal({
   showToast,
 }) {
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [tab, setTab] = useState('All');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [copiedId, setCopiedId] = useState('');
+  const backdropRef = useRef(null);
+  const panelRef = useRef(null);
+  const closingRef = useRef(false);
+
+  useEffect(() => {
+    closingRef.current = false;
+    animateModalIn(backdropRef.current, panelRef.current);
+  }, []);
+
+  const handleRequestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    animateModalOut(backdropRef.current, panelRef.current, onClose);
+  }, [onClose]);
+
+  // Pre-compute lowercase search index once when items array changes (not on every keystroke)
+  const indexedItems = useMemo(
+    () =>
+      items.map((it) => {
+        const titleLow = (it.title || '').toLowerCase();
+        const catLow = `${it.category || ''} ${it.subcategory || ''}`.toLowerCase();
+        const srcLow = `${it.siteName || ''} ${it.sourceLibrary || ''} ${it.platform || ''} ${(it.tags || []).join(' ')}`.toLowerCase();
+        const descLow = (it.description || '').toLowerCase();
+        const hay = `${titleLow} ${catLow} ${srcLow} ${descLow} ${it.mediaType || ''}`;
+        return { it, titleLow, catLow, srcLow, descLow, hay };
+      }),
+    [items]
+  );
 
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const list = [];
 
     const terms = q.split(/\s+/).filter(Boolean);
 
     const addItems = () => {
-      const scored = [];
-      for (const it of items) {
-        const titleLow = (it.title || '').toLowerCase();
-        const catLow = `${it.category || ''} ${it.subcategory || ''}`.toLowerCase();
-        const srcLow = `${it.siteName || ''} ${it.sourceLibrary || ''} ${it.platform || ''} ${(it.tags || []).join(' ')}`.toLowerCase();
-        const descLow = (it.description || '').toLowerCase();
-        const typeLow = `${it.mediaType || ''} ${it.extractionMethod || ''}`.toLowerCase();
-        const hay = `${titleLow} ${catLow} ${srcLow} ${descLow} ${typeLow}`;
-
-        if (terms.length > 0 && !terms.every((t) => hay.includes(t))) continue;
-
-        let score = 0;
-        if (terms.length > 0) {
-          if (titleLow === q) score += 20;
-          else if (titleLow.startsWith(q)) score += 12;
-          for (const t of terms) {
-            if (titleLow.includes(t)) score += 6;
-            if (catLow.includes(t)) score += 3;
-            if (srcLow.includes(t)) score += 2;
-            if (descLow.includes(t)) score += 1;
-          }
+      if (terms.length === 0) {
+        for (let i = 0; i < Math.min(28, indexedItems.length); i++) {
+          const it = indexedItems[i].it;
+          list.push({
+            id: `item-${it.id}`,
+            kind: it.mediaType === 'video' ? 'Video' : 'Item',
+            title: it.title || 'Untitled',
+            subtitle: it.sourceLibrary || it.siteName || it.category || it.platform || 'Reference',
+            thumb: it.mediaType === 'image' ? it.mediaUrl : '',
+            item: it,
+          });
         }
-        scored.push({ it, score });
+        return;
       }
 
-      if (terms.length > 0) scored.sort((a, b) => b.score - a.score);
+      const scored = [];
+      for (const entry of indexedItems) {
+        if (!terms.every((t) => entry.hay.includes(t))) continue;
+
+        let score = 0;
+        if (entry.titleLow === q) score += 20;
+        else if (entry.titleLow.startsWith(q)) score += 12;
+        for (const t of terms) {
+          if (entry.titleLow.includes(t)) score += 6;
+          if (entry.catLow.includes(t)) score += 3;
+          if (entry.srcLow.includes(t)) score += 2;
+          if (entry.descLow.includes(t)) score += 1;
+        }
+        scored.push({ it: entry.it, score });
+      }
+
+      scored.sort((a, b) => b.score - a.score);
       for (const { it } of scored.slice(0, 28)) {
         list.push({
           id: `item-${it.id}`,
@@ -186,7 +222,7 @@ export default function CommandSearchModal({
     else if (tab === 'Prompts') addPrompts();
 
     return list.slice(0, 45);
-  }, [query, tab, items, collections, sites, skills, mcps, prompts]);
+  }, [deferredQuery, tab, indexedItems, items, collections, sites, skills, mcps, prompts]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -207,10 +243,10 @@ export default function CommandSearchModal({
       onNavigate('discover', entry.site.id, true);
     } else if (entry.skill) {
       onClose();
-      onNavigate('skills');
+      onNavigate('aitools', 'skills');
     } else if (entry.mcp) {
       onClose();
-      onNavigate('mcps');
+      onNavigate('aitools', 'mcps');
     } else if (entry.prompt) {
       navigator.clipboard.writeText(entry.prompt.content);
       showToast?.(`Copied prompt "${entry.prompt.title}"`);
@@ -238,10 +274,12 @@ export default function CommandSearchModal({
 
   return (
     <div
-      onClick={onClose}
+      ref={backdropRef}
+      onClick={handleRequestClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
         className="flex h-[580px] max-h-[88vh] w-full max-w-[820px] flex-col overflow-hidden rounded-[16px] border border-white/[0.1] bg-[#1b1b1d] shadow-[0_28px_90px_rgba(0,0,0,0.85)]"

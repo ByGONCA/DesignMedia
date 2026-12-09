@@ -54,19 +54,13 @@
   background: rgba(255, 255, 255, 0.22);
 }
 
-/* Masonry grid with content-visibility for minimal off-screen CPU/RAM */
-.masonry-grid {
-  column-gap: 14px;
-  contain: layout style;
-}
-
-.masonry-item {
-  break-inside: avoid;
-  margin-bottom: 14px;
+/* Isolated paint/layout containment per masonry card for 60fps scroll & hover */
+.masonry-card {
+  contain: layout style paint;
 }
 
 /* Custom thin range slider for card zoom */
-input[type='range'].kuro-slider {
+input[type='range'].designmedia-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 3px;
@@ -75,7 +69,7 @@ input[type='range'].kuro-slider {
   outline: none;
 }
 
-input[type='range'].kuro-slider::-webkit-slider-thumb {
+input[type='range'].designmedia-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 11px;

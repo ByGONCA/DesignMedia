@@ -1,24 +1,22 @@
 const fs = require('fs');
 const path = require('path');
-const cheerio = require('cheerio');
 const { DATA_DIR, atomicWriteJson } = require('./store');
 
 const {
   fetchHtml,
   fetchJson,
   normalizeUrl,
-  resolveUrl,
-  hashContent,
   ResourceDeduplicator,
   saveCrawlProgress,
 } = require('./scraper/utils');
-const {
-  evaluateVisualContext,
-  isHardJunkUrl,
-  inferCategoryAndSubcategory,
-} = require('./scraper/contextFilter');
+const { isHardJunkUrl, isCleanDiscoverItem } = require('./scraper/contextFilter');
 const { extractVisualsFromHtml } = require('./scraper/extractor');
-const { discoverFromSitemap, discoverCandidatePages } = require('./scraper/discovery');
+const {
+  discoverFromSitemap,
+  discoverCandidatePages,
+  detectContentPrefixes,
+  isMarketingLandingRoot,
+} = require('./scraper/discovery');
 const { findMatchingAdapter, enrichWithShadcnRegistry } = require('./scraper/adapters');
 const {
   DEFAULT_CRAWL_CONFIG,
@@ -28,111 +26,80 @@ const {
 } = require('./scraper/coverage');
 const { loadAllHealth, recordSourceAttempt, shouldSkipForBackoff } = require('./scraper/sourceHealth');
 const { extractControlledTags } = require('./scraper/tagger');
+const { ensureItemProperties } = require('./schema');
 
 const DISCOVER_CACHE_PATH = path.join(DATA_DIR, 'discover-cache.json');
 let discoverCache = { ts: 0, items: [] };
+let discoverCacheMtimeMs = 0;
 let activeCrawlController = null;
+let crawlProgressState = { status: 'idle', completedSources: 0, totalSources: 0, totalItems: 0 };
 const activeResumeControllers = new Set();
 const activeSiteCrawls = new Map();
+
+async function reloadDiscoverCacheFromDisk(forceRead = false) {
+  try {
+    const stat = await fs.promises.stat(DISCOVER_CACHE_PATH).catch(() => null);
+    if (!stat) return false;
+    if (!forceRead && stat.mtimeMs <= discoverCacheMtimeMs && discoverCache.items.length > 0) {
+      return false;
+    }
+    const raw = await fs.promises.readFile(DISCOVER_CACHE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+    const valid = [];
+    for (const it of rawItems) {
+      if (isValidCachedItem(it)) {
+        ensureItemProperties(it);
+        valid.push(it);
+      }
+    }
+    discoverCache = { ts: parsed?.ts || stat.mtimeMs || Date.now(), items: valid };
+    discoverCacheMtimeMs = stat.mtimeMs;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getCrawlProgress() {
+  return {
+    ...crawlProgressState,
+    running: Boolean(activeCrawlController),
+    cachedItemsCount: discoverCache.items.length,
+  };
+}
 
 function getDiscoverCacheItems() {
   return discoverCache.items || [];
 }
 
 function isValidCachedItem(item) {
-  if (!item || !item.mediaUrl || typeof item.mediaUrl !== 'string') return false;
-  if (item.mediaUrl.startsWith('/uploads/')) return true;
-  if (item.mediaUrl.startsWith('data:image/svg+xml') || item.mediaUrl.startsWith('data:image/png')) return true;
-  if (!/^https?:\/\//i.test(item.mediaUrl)) return false;
-  if (isHardJunkUrl(item.mediaUrl)) return false;
-  return true;
+  return isCleanDiscoverItem(item);
 }
 
-function loadDiskCache() {
+function compactDiscoverItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  const clean = item.rawMetadata ? (({ rawMetadata, ...rest }) => rest)(item) : item;
+  return ensureItemProperties(clean);
+}
+
+async function loadDiskCacheAsync() {
   try {
-    if (fs.existsSync(DISCOVER_CACHE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(DISCOVER_CACHE_PATH, 'utf8'));
-      if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
-        discoverCache = {
-          ts: parsed.ts || 0,
-          items: parsed.items.filter(isValidCachedItem),
-        };
-      }
+    const raw = await fs.promises.readFile(DISCOVER_CACHE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+      const stat = await fs.promises.stat(DISCOVER_CACHE_PATH).catch(() => null);
+      discoverCache = {
+        ts: parsed.ts || 0,
+        items: parsed.items.filter(isValidCachedItem).map(compactDiscoverItem),
+      };
+      if (stat) discoverCacheMtimeMs = stat.mtimeMs;
     }
   } catch {
     // ignore
   }
 }
-loadDiskCache();
-
-async function fetchDribbbleFeed(page = 1, signal = null) {
-  try {
-    const { html } = await fetchHtml(`https://dribbble.com/shots?page=${page}`, { signal });
-    if (!html) return [];
-    const $ = cheerio.load(html);
-    const results = [];
-
-    $('.shot2-item').each((_i, el) => {
-      const $el = $(el);
-      const link = $el.find('a[href*="/shots/"]').first().attr('href');
-      const $img = $el.find('img[src*="dribbble"], img[data-src*="dribbble"], img').first();
-      const $vid = $el.find('video').first();
-      const vidSrc = $vid.attr('src') || $vid.find('source').first().attr('src') || '';
-      const img =
-        vidSrc ||
-        $img.attr('src') ||
-        $img.attr('data-src') ||
-        ($img.attr('srcset') || '').split(',')[0]?.trim().split(' ')[0] ||
-        '';
-      const title =
-        $el.find('.shot2-item-thumbnail__title, .shot-title').first().text().trim() ||
-        $img.attr('alt')?.trim() ||
-        'Dribbble Shot';
-      const author = $el.find('.display-name').first().text().trim() || 'Designer';
-
-      if (!link || !img || isHardJunkUrl(img)) return;
-      const fullUrl = resolveUrl(link, 'https://dribbble.com');
-      const cleanMedia = img.replace(/\?.*$/, '');
-      const isVideo = /\.(mp4|webm|mov|m4v)$/i.test(cleanMedia);
-
-      const evalRes = evaluateVisualContext({
-        mediaUrl: cleanMedia,
-        title,
-        mediaType: isVideo ? 'video' : 'image',
-        inMain: true,
-        inCardOrGrid: true,
-      });
-      if (!evalRes.accepted) return;
-
-      const { category, subcategory } = inferCategoryAndSubcategory(
-        title,
-        isVideo ? 'Launch video' : 'UI component',
-        isVideo ? 'video' : 'image'
-      );
-
-      results.push({
-        id: `disc-dr-p${page}-${results.length}-${hashContent(fullUrl).slice(0, 6)}`,
-        title: title.slice(0, 80),
-        description: `By ${author} on Dribbble`,
-        sourceUrl: fullUrl,
-        platform: 'dribbble',
-        sourceLibrary: 'Dribbble',
-        category,
-        subcategory,
-        tags: ['dribbble', category.toLowerCase().replace(/\s+/g, '-')],
-        palette: [],
-        mediaUrl: cleanMedia,
-        mediaType: isVideo ? 'video' : 'image',
-        extractionMethod: 'adapter:dribbble',
-        isDiscover: true,
-      });
-    });
-
-    return results;
-  } catch {
-    return [];
-  }
-}
+loadDiskCacheAsync();
 
 async function fetchGodlyFeed(signal = null) {
   const adapter = findMatchingAdapter({ name: 'Godly', url: 'https://godly.website' }, 'https://godly.website');
@@ -206,13 +173,18 @@ async function fetchFreeApiSocial(settings, signal = null) {
 
 async function crawlSiteContents(site, signal = null, customConfig = {}) {
   const lockKey = site?.id || site?.url || 'unknown';
-  if (activeSiteCrawls.has(lockKey)) {
-    return activeSiteCrawls.get(lockKey);
+  const existing = activeSiteCrawls.get(lockKey);
+  if (existing && !existing.signal?.aborted) {
+    return existing.promise;
   }
+  const entry = { promise: null, signal };
   const promise = _crawlSiteContentsInternal(site, signal, customConfig).finally(() => {
-    activeSiteCrawls.delete(lockKey);
+    if (activeSiteCrawls.get(lockKey) === entry) {
+      activeSiteCrawls.delete(lockKey);
+    }
   });
-  activeSiteCrawls.set(lockKey, promise);
+  entry.promise = promise;
+  activeSiteCrawls.set(lockKey, entry);
   return promise;
 }
 
@@ -263,6 +235,71 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
       return [];
     }
 
+    // 0. Dedicated browse-elements fast path for Uiverse (individual live CSS/Tailwind elements, never homepage collage)
+    if (
+      /uiverse\.io/i.test(site.url || '') &&
+      !signal?.aborted &&
+      typeof global.designmediaBrowserScrape === 'function'
+    ) {
+      coverage.browserUsed = true;
+      const uiverseItems = await global.designmediaBrowserScrape(site, {
+        signal,
+        urls: [
+          'https://uiverse.io/elements',
+          'https://uiverse.io/buttons',
+          'https://uiverse.io/cards',
+          'https://uiverse.io/inputs',
+          'https://uiverse.io/loaders',
+        ],
+        maxItems: Math.min(40, config.maxResourcesPerSite),
+        maxBrowserPages: 5,
+        discoverSidebar: false,
+      });
+      for (const item of uiverseItems) {
+        if (deduplicator.has(item)) continue;
+        deduplicator.add(item);
+        results.push(item);
+        coverage.recordExtracted(item);
+      }
+      persistSiteCoverage(coverage.toSummary());
+      recordSourceAttempt(site, { ok: results.length > 0, count: results.length, method: 'browser:uiverse' });
+      return results;
+    }
+
+    // 0b. Dedicated live Chromium capture for React Bits (real .demo-container previews, never static /og/ cards)
+    if (
+      /reactbits\.dev/i.test(site.url || '') &&
+      !signal?.aborted &&
+      typeof global.designmediaBrowserScrape === 'function'
+    ) {
+      coverage.browserUsed = true;
+      const rbItems = await global.designmediaBrowserScrape(site, {
+        signal,
+        urls: [
+          'https://reactbits.dev/text-animations/tech-text',
+          'https://reactbits.dev/text-animations/blur-text',
+          'https://reactbits.dev/components/dock',
+          'https://reactbits.dev/components/spotlight-card',
+          'https://reactbits.dev/components/magic-bento',
+          'https://reactbits.dev/components/flowing-menu',
+          'https://reactbits.dev/backgrounds/aurora',
+          'https://reactbits.dev/backgrounds/silk',
+        ],
+        maxItems: Math.min(30, config.maxResourcesPerSite),
+        maxBrowserPages: config.maxBrowserPagesPerDomain,
+        discoverSidebar: true,
+      });
+      for (const item of rbItems) {
+        if (deduplicator.has(item)) continue;
+        deduplicator.add(item);
+        results.push(item);
+        coverage.recordExtracted(item);
+      }
+      persistSiteCoverage(coverage.toSummary());
+      recordSourceAttempt(site, { ok: results.length > 0, count: results.length, method: 'browser:reactbits' });
+      return results;
+    }
+
     // 1. Check if a specialized adapter matches this site
     const adapter = findMatchingAdapter(site, site.url);
     if (adapter) {
@@ -285,8 +322,15 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
         if (results.length >= config.maxResourcesPerSite) {
           coverage.limitReason = 'resource_limit_reached';
         }
-        coverage.finalize();
-        persistSiteCoverage(coverage.toSummary());
+        const summary = coverage.finalize({ cancelled: Boolean(signal?.aborted) });
+        persistSiteCoverage(summary);
+        if (!signal?.aborted) {
+          recordSourceAttempt(site, {
+            extractedCount: results.length,
+            elapsedMs: summary.elapsedMs,
+            coverageStatus: summary.status,
+          });
+        }
         return results;
       }
     }
@@ -313,39 +357,109 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
 
     let looksLikeSpa = false;
     let detailExtractedCount = 0;
+    let innerExtractedCount = 0;
+    let rootFallbackItems = [];
+    let skippedMarketingRoot = false;
 
     if (rootHtml) {
-      const extractedRoot = extractVisualsFromHtml({
-        html: rootHtml,
-        pageUrl: finalUrl || site.url,
-        site,
-        deduplicator,
-      });
-      if (extractedRoot.stats) {
-        coverage.recordRejected(extractedRoot.stats.rejected);
-        coverage.recordDuplicate(extractedRoot.stats.duplicates);
-      }
-      for (const it of extractedRoot.items) pushAlreadyDeduped(it);
-
-      looksLikeSpa =
-        extractedRoot.items.length < 5 &&
-        (/<div[^>]+id=["'](?:root|app|__next)["']/i.test(rootHtml) ||
-          /self\.__next_f|data-reactroot|__NUXT__/i.test(rootHtml));
-
       const htmlPages = discoverCandidatePages(
         rootHtml,
         finalUrl || site.url,
         site,
         coverage.visitedPages,
-        { maxPages: config.maxPagesPerDomain }
+        { maxPages: 60 }
       );
       for (const hp of htmlPages) coverage.addDiscoveredPage(hp);
+
+      const allDiscovered = Array.from(coverage.discoveredPages.values());
+      const { strongPrefixes } = detectContentPrefixes(allDiscovered.map((p) => p.url));
+      const rootIsMarketing = isMarketingLandingRoot(
+        rootHtml,
+        finalUrl || site.url,
+        allDiscovered,
+        strongPrefixes
+      );
+
+      // Extract root visuals only if root is itself a visual gallery/feed,
+      // OR keep them as fallback if inner catalog/component pages yield < 3 items.
+      const rootDedup = rootIsMarketing ? new ResourceDeduplicator() : deduplicator;
+      const extractedRoot = extractVisualsFromHtml({
+        html: rootHtml,
+        pageUrl: finalUrl || site.url,
+        site,
+        deduplicator: rootDedup,
+      });
+      if (extractedRoot.stats) {
+        coverage.recordRejected(extractedRoot.stats.rejected);
+        coverage.recordDuplicate(extractedRoot.stats.duplicates);
+      }
+
+      if (rootIsMarketing) {
+        skippedMarketingRoot = true;
+        rootFallbackItems = extractedRoot.items;
+      } else {
+        for (const it of extractedRoot.items) pushAlreadyDeduped(it);
+      }
+
+      looksLikeSpa =
+        extractedRoot.items.length < 5 &&
+        (/<div[^>]+id=["'](?:root|app|__next)["']/i.test(rootHtml) ||
+          /self\.__next_f|data-reactroot|__NUXT__/i.test(rootHtml));
     } else {
       looksLikeSpa = true;
     }
 
-    // 3. Static crawl of prioritized unvisited pages within adaptive budgets
-    const staticQueue = coverage.getUnvisitedPages().slice(0, config.maxPagesPerDomain - 1);
+    // 3a. Enter top Hub / Catalog entry pages FIRST (e.g. /components, /blocks, /screens, /templates, /showcase, /explore)
+    // so we immediately discover their full sidebar / catalog tree before spending crawl budget!
+    const initialHubs = coverage
+      .getUnvisitedPages()
+      .filter((p) => p.isHubPage || p.inSidebar)
+      .slice(0, 4);
+
+    if (initialHubs.length > 0 && coverage.checkBudget(signal)) {
+      await Promise.all(
+        initialHubs.map(async (hub) => {
+          if (!coverage.checkBudget(signal)) return;
+          coverage.markVisited(hub.normUrl);
+          coverage.requestsUsed += 1;
+          const { html: hubHtml, finalUrl: hubFinalUrl } = await fetchHtml(hub.url, { signal });
+          if (!hubHtml) {
+            coverage.markFailed(hub.normUrl);
+            return;
+          }
+          const sidebarAndCatalogPages = discoverCandidatePages(
+            hubHtml,
+            hubFinalUrl || hub.url,
+            site,
+            coverage.visitedPages,
+            { maxPages: 80 }
+          );
+          for (const dp of sidebarAndCatalogPages) coverage.addDiscoveredPage(dp);
+
+          const extractedHub = extractVisualsFromHtml({
+            html: hubHtml,
+            pageUrl: hubFinalUrl || hub.url,
+            site,
+            pageCategory: hub.category,
+            deduplicator,
+          });
+          if (extractedHub.stats) {
+            coverage.recordRejected(extractedHub.stats.rejected);
+            coverage.recordDuplicate(extractedHub.stats.duplicates);
+          }
+          for (const it of extractedHub.items) {
+            if (pushAlreadyDeduped(it)) {
+              innerExtractedCount++;
+              if (hub.isDetailPage) detailExtractedCount++;
+            }
+          }
+        })
+      );
+    }
+
+    // 3b. Static crawl of prioritized unvisited inner/sidebar/detail pages within adaptive budgets
+    const remainingBudget = Math.max(0, config.maxPagesPerDomain - coverage.visitedPages.size);
+    const staticQueue = coverage.getUnvisitedPages().slice(0, remainingBudget);
     for (let i = 0; i < staticQueue.length; i += config.perDomainConcurrency) {
       if (!coverage.checkBudget(signal)) break;
       const batch = staticQueue.slice(i, i + config.perDomainConcurrency);
@@ -360,13 +474,13 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
             return;
           }
 
-          // Also discover pagination / deeper links from listing pages
+          // Also discover sidebar / pagination / deeper links from listing or component pages
           const deeper = discoverCandidatePages(
             subHtml,
             subFinalUrl || sub.url,
             site,
             coverage.visitedPages,
-            { maxPages: 12 }
+            { maxPages: 25 }
           );
           for (const dp of deeper) coverage.addDiscoveredPage(dp);
 
@@ -385,6 +499,7 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
           for (const it of extractedSub.items) {
             if (pushAlreadyDeduped(it)) addedFromSub++;
           }
+          innerExtractedCount += addedFromSub;
           if (sub.isDetailPage && addedFromSub > 0) {
             detailExtractedCount += addedFromSub;
           }
@@ -404,13 +519,40 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
       for (const it of regItems) pushItem(it);
     }
 
-    // 5. Adaptive Chromium fallback / CSR detail-page sampling (reuses 1 BrowserWindow)
-    const detailPages = Array.from(coverage.discoveredPages.values())
+    // 5. Adaptive Chromium fallback / live component detail-page capture (reuses 1 BrowserWindow)
+    const allDiscoveredAfterCrawl = Array.from(coverage.discoveredPages.values());
+    // Interleave detail pages across section groups (e.g. Buttons, Gestures, Menus, Blocks, Screens)
+    const detailPagesRaw = allDiscoveredAfterCrawl
       .filter((p) => p.isDetailPage)
       .sort((a, b) => (b.score || 0) - (a.score || 0));
+    const detailByGroup = new Map();
+    for (const dp of detailPagesRaw) {
+      const g = dp.sectionGroup || dp.category || 'default';
+      if (!detailByGroup.has(g)) detailByGroup.set(g, []);
+      detailByGroup.get(g).push(dp);
+    }
+    const detailPages = [];
+    let addedDetail = true;
+    while (detailPages.length < config.maxBrowserPagesPerDomain * 2 && addedDetail) {
+      addedDetail = false;
+      for (const list of detailByGroup.values()) {
+        const next = list.shift();
+        if (next) {
+          detailPages.push(next);
+          addedDetail = true;
+        }
+      }
+    }
 
-    const needsChromiumRoot = results.length === 0 || (looksLikeSpa && results.length < 5);
-    const needsChromiumDetailPages = detailPages.length >= 3 && detailExtractedCount === 0 && results.length < config.maxResourcesPerSite;
+    const hubPages = allDiscoveredAfterCrawl
+      .filter((p) => p.isHubPage)
+      .sort((a, b) => (b.score || 0) - (a.score || 0));
+
+    const needsChromiumRoot = results.length === 0 || (looksLikeSpa && innerExtractedCount < 5);
+    const needsChromiumDetailPages =
+      detailPages.length >= 2 &&
+      detailExtractedCount < 5 &&
+      results.length < config.maxResourcesPerSite;
 
     if (
       (needsChromiumRoot || needsChromiumDetailPages) &&
@@ -418,27 +560,40 @@ async function _crawlSiteContentsInternal(site, signal = null, customConfig = {}
       typeof global.designmediaBrowserScrape === 'function'
     ) {
       const browserUrls = [];
-      if (needsChromiumRoot) {
-        // Prioritize listing/explore page first if discovered, else root
-        const topListing = Array.from(coverage.discoveredPages.values()).find((p) => !p.isDetailPage);
-        if (topListing) browserUrls.push(topListing.url);
-        else browserUrls.push(site.url);
-      }
       if (needsChromiumDetailPages) {
         for (const dp of detailPages.slice(0, config.maxBrowserPagesPerDomain)) {
           if (!browserUrls.includes(dp.url)) browserUrls.push(dp.url);
         }
       }
+      if (needsChromiumRoot) {
+        // Enter the best inner hub page (e.g. /components, /explore, /gallery) rather than marketing root
+        const topHub = hubPages[0] || detailPages[0];
+        if (topHub && !browserUrls.includes(topHub.url)) {
+          browserUrls.unshift(topHub.url);
+        } else if (browserUrls.length === 0) {
+          browserUrls.push(site.url);
+        }
+      }
 
       if (browserUrls.length > 0) {
+        coverage.browserUsed = true;
         const spaItems = await global.designmediaBrowserScrape(site, {
           signal,
           urls: browserUrls.slice(0, config.maxBrowserPagesPerDomain),
           maxItems: Math.min(80, config.maxResourcesPerSite - results.length + 10),
+          maxBrowserPages: config.maxBrowserPagesPerDomain,
+          discoverSidebar: true,
         });
         for (const item of spaItems) {
-          pushItem(item);
+          if (pushItem(item)) innerExtractedCount++;
         }
+      }
+    }
+
+    // 6. Only fall back to marketing root visuals if inner catalog + Chromium yielded < 3 items
+    if (skippedMarketingRoot && results.length < 3 && rootFallbackItems.length > 0) {
+      for (const it of rootFallbackItems) {
+        pushItem(it);
       }
     }
 
@@ -498,6 +653,7 @@ function cancelActiveCrawl() {
     }
   }
   activeResumeControllers.clear();
+  activeSiteCrawls.clear();
 }
 
 async function getDiscoverFeed(dbOrSettings, forceRefresh = false) {
@@ -505,7 +661,10 @@ async function getDiscoverFeed(dbOrSettings, forceRefresh = false) {
   const sites = Array.isArray(dbOrSettings?.sites) ? dbOrSettings.sites : [];
 
   const now = Date.now();
-  if (!forceRefresh && discoverCache.items.length > 0 && now - discoverCache.ts < 5 * 60 * 1000) {
+  // Auto-reload from disk if discover-cache.json changed externally
+  await reloadDiscoverCacheFromDisk(false);
+  // Use disk/memory cache for 24h unless user explicitly clicks Refresh (?refresh=1)
+  if (!forceRefresh && discoverCache.items.length > 0 && now - discoverCache.ts < 24 * 60 * 60 * 1000) {
     return discoverCache.items;
   }
 
@@ -514,14 +673,6 @@ async function getDiscoverFeed(dbOrSettings, forceRefresh = false) {
   const { signal } = activeCrawlController;
 
   const tasks = [];
-  if (settings?.enableDribbble !== false) {
-    tasks.push(
-      () => fetchDribbbleFeed(1, signal),
-      () => fetchDribbbleFeed(2, signal),
-      () => fetchDribbbleFeed(3, signal),
-      () => fetchDribbbleFeed(4, signal)
-    );
-  }
   if (settings?.enableGodly !== false) {
     tasks.push(
       () => fetchGodlyFeed(signal),
@@ -538,13 +689,36 @@ async function getDiscoverFeed(dbOrSettings, forceRefresh = false) {
     tasks.push(() => fetchFreeApiSocial(settings, signal));
   }
 
+  crawlProgressState = {
+    status: 'running',
+    completedSources: 0,
+    totalSources: tasks.length,
+    totalItems: discoverCache.items.length,
+  };
   saveCrawlProgress({
     status: 'running',
     startedAt: new Date(now).toISOString(),
     totalSources: tasks.length,
   });
 
-  const settled = await runPool(tasks, 10, signal);
+  const wrappedTasks = tasks.map((fn) => async () => {
+    try {
+      return await fn();
+    } finally {
+      if (!signal.aborted) {
+        crawlProgressState.completedSources += 1;
+      }
+    }
+  });
+
+  let settled = [];
+  try {
+    settled = await runPool(wrappedTasks, 6, signal);
+  } finally {
+    if (activeCrawlController?.signal === signal) {
+      activeCrawlController = null;
+    }
+  }
   const maxLen = Math.max(...settled.map((a) => (Array.isArray(a) ? a.length : 0)), 0);
   const globalDedup = new ResourceDeduplicator();
   const combined = [];
@@ -555,7 +729,7 @@ async function getDiscoverFeed(dbOrSettings, forceRefresh = false) {
       if (item && isValidCachedItem(item) && !globalDedup.has(item)) {
         item.tags = extractControlledTags(item);
         globalDedup.add(item);
-        combined.push(item);
+        combined.push(compactDiscoverItem(item));
       }
     }
   }
@@ -563,15 +737,26 @@ async function getDiscoverFeed(dbOrSettings, forceRefresh = false) {
   if (!signal.aborted) {
     discoverCache = { ts: Date.now(), items: combined };
     try {
-      atomicWriteJson(DISCOVER_CACHE_PATH, discoverCache, { pretty: false }).catch(() => {});
+      await atomicWriteJson(DISCOVER_CACHE_PATH, discoverCache, { pretty: false });
+      if (fs.existsSync(DISCOVER_CACHE_PATH)) {
+        discoverCacheMtimeMs = fs.statSync(DISCOVER_CACHE_PATH).mtimeMs;
+      }
     } catch {
       // ignore
     }
+    crawlProgressState = {
+      status: 'completed',
+      completedSources: tasks.length,
+      totalSources: tasks.length,
+      totalItems: combined.length,
+    };
     saveCrawlProgress({
       status: 'completed',
       completedAt: new Date().toISOString(),
       totalItems: combined.length,
     });
+  } else {
+    crawlProgressState = { ...crawlProgressState, status: 'cancelled' };
   }
 
   return combined;
@@ -639,7 +824,11 @@ async function resumeIncompleteCrawls(dbOrSettings, targetSiteId = null) {
 
   if (!signal.aborted && addedItems > 0) {
     discoverCache = { ts: Date.now(), items: merged };
-    atomicWriteJson(DISCOVER_CACHE_PATH, discoverCache, { pretty: false }).catch(() => {});
+    try {
+      await atomicWriteJson(DISCOVER_CACHE_PATH, discoverCache, { pretty: false });
+    } catch {
+      // ignore
+    }
   }
 
   return { resumedSites: incompleteSites.length, addedItems, items: merged, coverage: loadAllCoverage()?.sites || {} };
@@ -647,6 +836,8 @@ async function resumeIncompleteCrawls(dbOrSettings, targetSiteId = null) {
 
 module.exports = {
   getDiscoverFeed,
+  reloadDiscoverCacheFromDisk,
+  getCrawlProgress,
   crawlSiteContents,
   resumeIncompleteCrawls,
   cancelActiveCrawl,

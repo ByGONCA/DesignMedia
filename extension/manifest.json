@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "DesignMedia — X, Pinterest & Web Design Saver",
+  "version": "1.1.0",
+  "description": "Save UI/UX inspiration from X, Pinterest, Dribbble, and any website into your local DesignMedia vault with AI filtering.",
+  "icons": {
+    "16": "icons/icon.png",
+    "48": "icons/icon.png",
+    "128": "icons/icon.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "DesignMedia",
+    "default_icon": "icons/icon.png"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://twitter.com/*",
+    "https://*.pinterest.com/*",
+    "https://*.pinterest.pt/*",
+    "https://*.pinterest.co.uk/*",
+    "https://*.pinterest.es/*",
+    "https://*.pinterest.fr/*",
+    "https://*.pinterest.de/*",
+    "https://*.pinterest.com.br/*",
+    "https://dribbble.com/*",
+    "http://127.0.0.1:3847/*",
+    "http://localhost:3847/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "https://*.pinterest.com/*",
+        "https://*.pinterest.pt/*",
+        "https://*.pinterest.co.uk/*",
+        "https://*.pinterest.es/*",
+        "https://*.pinterest.fr/*",
+        "https://*.pinterest.de/*",
+        "https://*.pinterest.com.br/*",
+        "https://dribbble.com/*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Sparkles, X, Send, ArrowUpRight } from 'lucide-react';
+import { animateSlidePanelIn } from '../utils/motion';
 
 export default function AskLibraryPanel({
   activeViewLabel,
@@ -11,6 +12,11 @@ export default function AskLibraryPanel({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState([]);
+  const panelRef = useRef(null);
+
+  useEffect(() => {
+    animateSlidePanelIn(panelRef.current, 28);
+  }, []);
 
   const handleSend = async (e) => {
     e.preventDefault();
@@ -53,7 +59,7 @@ export default function AskLibraryPanel({
   };
 
   return (
-    <aside className="flex h-full w-[310px] shrink-0 flex-col rounded-[10px] border border-white/[0.06] bg-[#19191b]">
+    <aside ref={panelRef} className="flex h-full w-[310px] shrink-0 flex-col rounded-[10px] border border-white/[0.06] bg-[#19191b]">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-white">
